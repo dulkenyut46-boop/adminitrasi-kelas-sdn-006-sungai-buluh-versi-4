@@ -1,0 +1,199 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-\\.\\s]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSchoolInfo(data) {
+      return (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 200)) &&
+             (!('headmasterTitle' in data) || (data.headmasterTitle is string && data.headmasterTitle.size() <= 100));
+    }
+
+    // Settings Collection (School Info)
+    match /settings/{settingId} {
+      allow read: if true;
+      allow create, update: if isValidId(settingId) && isValidSchoolInfo(incoming());
+      allow delete: if isValidId(settingId);
+    }
+
+    // Students
+    match /students/{studentId} {
+      allow read: if true;
+      allow create, update: if isValidId(studentId) &&
+        (!('nama' in incoming()) || (incoming().nama is string && incoming().nama.size() <= 200));
+      allow delete: if isValidId(studentId);
+    }
+
+    // Teachers
+    match /teachers/{teacherId} {
+      allow read: if true;
+      allow create, update: if isValidId(teacherId) &&
+        (!('nama' in incoming()) || (incoming().nama is string && incoming().nama.size() <= 200));
+      allow delete: if isValidId(teacherId);
+    }
+
+    // Subjects
+    match /subjects/{subjectId} {
+      allow read: if true;
+      allow create, update: if isValidId(subjectId) &&
+        (!('nama' in incoming()) || (incoming().nama is string && incoming().nama.size() <= 200));
+      allow delete: if isValidId(subjectId);
+    }
+
+    // Tujuan Pembelajaran
+    match /tujuanPembelajaran/{tpId} {
+      allow read: if true;
+      allow create, update: if isValidId(tpId) &&
+        (!('kode' in incoming()) || (incoming().kode is string && incoming().kode.size() <= 100));
+      allow delete: if isValidId(tpId);
+    }
+
+    // Grades
+    match /grades/{gradeId} {
+      allow read: if true;
+      allow create, update: if isValidId(gradeId) &&
+        (!('nilai' in incoming()) || (incoming().nilai is number && incoming().nilai >= 0 && incoming().nilai <= 100));
+      allow delete: if isValidId(gradeId);
+    }
+
+    // Attendance
+    match /attendance/{attendanceId} {
+      allow read: if true;
+      allow create, update, delete: if isValidId(attendanceId);
+    }
+
+    // Timetable Schedule
+    match /schedule/{scheduleId} {
+      allow read: if true;
+      allow create, update, delete: if isValidId(scheduleId);
+    }
+
+    // Cleaning Duties (Piket)
+    match /cleaningDuties/{dutyId} {
+      allow read: if true;
+      allow create, update, delete: if isValidId(dutyId);
+    }
+
+    // Events / School Calendar
+    match /events/{eventId} {
+      allow read: if true;
+      allow create, update, delete: if isValidId(eventId);
+    }
+
+    // Teacher Journals
+    match /journals/{journalId} {
+      allow read: if true;
+      allow create, update, delete: if isValidId(journalId);
+    }
+
+    // Cash Transactions
+    match /transactions/{transactionId} {
+      allow read: if true;
+      allow create, update, delete: if isValidId(transactionId);
+    }
+
+    // Student Weekly Dues Tracker
+    match /weeklyDues/{duesId} {
+      allow read: if true;
+      allow create, update, delete: if isValidId(duesId);
+    }
+
+    // Inventory Items
+    match /inventory/{itemId} {
+      allow read: if true;
+      allow create, update, delete: if isValidId(itemId);
+    }
+
+    // Student Counseling and Achievement Notes
+    match /studentNotes/{noteId} {
+      allow read: if true;
+      allow create, update, delete: if isValidId(noteId);
+    }
+
+    // Student Reports
+    match /studentReports/{reportId} {
+      allow read: if true;
+      allow create, update, delete: if isValidId(reportId);
+    }
+
+    function isValidCloudBackup(data) {
+      return data.keys().hasAll(['id', 'label', 'schoolName', 'className', 'academicYear', 'createdAt', 'chunkCount', 'totalSizeBytes']) &&
+             data.id is string && data.id.size() <= 128 &&
+             data.label is string && data.label.size() > 0 && data.label.size() <= 200 &&
+             data.schoolName is string && data.schoolName.size() <= 200 &&
+             data.className is string && data.className.size() <= 100 &&
+             data.academicYear is string && data.academicYear.size() <= 50 &&
+             data.createdAt is string && data.createdAt.size() <= 100 &&
+             data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 100 &&
+             data.totalSizeBytes is number && data.totalSizeBytes >= 0 &&
+             (!('npsn' in data) || (data.npsn is string && data.npsn.size() <= 50)) &&
+             (!('semester' in data) || (data.semester is string && data.semester.size() <= 50)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 150)) &&
+             (!('studentCount' in data) || data.studentCount is number) &&
+             (!('teacherCount' in data) || data.teacherCount is number) &&
+             (!('gradeCount' in data) || data.gradeCount is number);
+    }
+
+    function isValidCloudBackupChunk(data) {
+      return data.keys().hasAll(['index', 'content']) &&
+             data.index is number && data.index >= 0 && data.index < 100 &&
+             data.content is string && data.content.size() <= 500000;
+    }
+
+    // Online Cloud Backups
+    match /cloudBackups/{backupId} {
+      allow read: if true;
+      allow create, update: if isValidId(backupId) && isValidCloudBackup(incoming());
+      allow delete: if isValidId(backupId);
+
+      match /chunks/{chunkId} {
+        allow read: if true;
+        allow create, update: if isValidId(backupId) && isValidId(chunkId) &&
+          (exists(/databases/$(database)/documents/cloudBackups/$(backupId)) ||
+           existsAfter(/databases/$(database)/documents/cloudBackups/$(backupId))) &&
+          isValidCloudBackupChunk(incoming());
+        allow delete: if isValidId(backupId) && isValidId(chunkId);
+      }
+    }
+
+    function isValidWorkspaceState(data) {
+      return ('kind' in data && data.kind == 'manifest' &&
+              'updatedAt' in data && data.updatedAt is string && data.updatedAt.size() <= 100 &&
+              (!('clientId' in data) || (data.clientId is string && data.clientId.size() <= 100)) &&
+              (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 150)) &&
+              (!('activeYear' in data) || (data.activeYear is string && data.activeYear.size() <= 50)) &&
+              (!('globalChunkCount' in data) || (data.globalChunkCount is number && data.globalChunkCount >= 1 && data.globalChunkCount <= 100))) ||
+             ('kind' in data && data.kind == 'chunk' &&
+              'section' in data && data.section is string && data.section.size() <= 100 &&
+              'index' in data && data.index is number && data.index >= 0 && data.index < 100 &&
+              'content' in data && data.content is string && data.content.size() <= 500000);
+    }
+
+    // Live Workspace State (Full App Sync across Devices)
+    match /workspaceState/{docId} {
+      allow read: if true;
+      allow create, update: if isValidId(docId) && isValidWorkspaceState(incoming());
+      allow delete: if isValidId(docId);
+    }
+
+    // Connection Test Document
+    match /test/{testId} {
+      allow read, write: if true;
+    }
+  }
+}
