@@ -19,10 +19,13 @@ import {
   X,
   Sparkles,
   AlertCircle,
+  AlertTriangle,
+  ExternalLink,
   Cloud,
   CloudOff,
   RefreshCw
 } from 'lucide-react';
+import { firebaseProjectInfo } from '../../firebase';
 
 interface ModalMenuSimpanProps {
   isOpen: boolean;
@@ -43,7 +46,6 @@ export const ModalMenuSimpan: React.FC<ModalMenuSimpanProps> = ({ isOpen, onClos
     saveAllData,
     firebaseStatus,
     lastCloudSyncAt,
-    syncNowToFirebase,
     exportDatabaseToJson,
     importDatabaseFromJson,
     schoolInfo
@@ -54,13 +56,15 @@ export const ModalMenuSimpan: React.FC<ModalMenuSimpanProps> = ({ isOpen, onClos
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const firestoreUpgradeUrl = `https://console.firebase.google.com/project/${firebaseProjectInfo.projectId}/firestore/databases/${firebaseProjectInfo.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+  const firestorePricingUrl = 'https://firebase.google.com/pricing#cloud-firestore';
+
   if (!isOpen) return null;
 
   const handleManualSave = async () => {
     setIsSaving(true);
     setJustSaved(false);
     saveAllData();
-    await syncNowToFirebase(true, true);
     setIsSaving(false);
     setJustSaved(true);
     setTimeout(() => setJustSaved(false), 3500);
@@ -187,6 +191,40 @@ export const ModalMenuSimpan: React.FC<ModalMenuSimpanProps> = ({ isOpen, onClos
               </span>
             </div>
           </div>
+
+          {firebaseStatus === 'quota_exceeded' && (
+            <div className="rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-3.5 text-xs text-amber-950 dark:text-amber-200 space-y-2">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-1.5">
+                  <p className="font-bold">Kuota Penulisan Harian Gratis Firestore Penuh</p>
+                  <p className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-300">
+                    Batas harian penulisan gratis Firestore telah tercapai dan akan direset otomatis keesokan harinya. Data Anda tetap aman tersimpan di perangkat, dan sinkronisasi cloud dijeda hingga reset harian berikutnya.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <a
+                      href={firestoreUpgradeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition-colors"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>Upgrade Database</span>
+                    </a>
+                    <a
+                      href={firestorePricingUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 text-[11px] font-bold transition-colors"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>Paket Spark &amp; Enterprise</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Primary Action: Simpan Sekarang */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-slate-50/70 dark:bg-slate-800/40">

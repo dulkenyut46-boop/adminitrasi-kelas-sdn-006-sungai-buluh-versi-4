@@ -15,9 +15,15 @@ import {
   normalizeSemester,
   normalizeTPCode,
   sortTPList,
-  isTPForSemester
+  isTPForSemester,
+  extractTPOrderNumber
 } from '../types';
-import { isAgamaSubject, AGAMA_LIST } from './agamaHelper';
+import {
+  isAgamaSubject,
+  AGAMA_LIST,
+  getReligionSubjectCode,
+  getReligionSubjectName
+} from './agamaHelper';
 
 // Helper to save workbook to user browser as .xlsx file
 export function downloadWorkbook(workbook: XLSX.WorkBook, filename: string) {
@@ -588,6 +594,424 @@ export function generateGradeTemplate(
   const wsPetunjuk = XLSX.utils.aoa_to_sheet(petunjukRows);
   wsPetunjuk['!cols'] = [{ wch: 90 }];
   XLSX.utils.book_append_sheet(wb, wsPetunjuk, 'Petunjuk_Pengisian');
+
+  return wb;
+}
+
+function sanitizeSheetName(raw: string, usedNames: Set<string>): string {
+  const cleaned = raw.replace(/[\\/?*[\]:]/g, '_').trim() || 'Sheet';
+  let candidate = cleaned.slice(0, 31);
+  let counter = 2;
+  while (usedNames.has(candidate.toLowerCase())) {
+    const suffix = `_${counter}`;
+    candidate = `${cleaned.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
+    counter++;
+  }
+  usedNames.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function resolveStudentTPScoreForExport(
+  studentSubjectGrades: GradeRecord[],
+  tp: TujuanPembelajaran,
+  idx: number
+): number | '' {
+  const primaryKey = `Formatif_TP${idx + 1}`;
+  const tpNum = extractTPOrderNumber(tp.kode);
+  const codeKey = Number.isInteger(tpNum) && tpNum >= 1 ? `Formatif_TP${tpNum}` : '';
+
+  const exactPrimary = studentSubjectGrades.find(g => g.jenis === primaryKey);
+  if (exactPrimary !== undefined) return exactPrimary.nilai;
+
+  const customMatch =
+    studentSubjectGrades.find(g => g.jenis === `Formatif_${tp.id}` || g.jenis === tp.kode) ||
+    (codeKey ? studentSubjectGrades.find(g => g.jenis === codeKey) : undefined);
+
+  return customMatch !== undefined ? customMatch.nilai : '';
+}
+
+function formatTPExportHeader(tp: TujuanPembelajaran | undefined, idx: number): string {
+  const colIndex = idx + 1;
+  if (!tp) return `Formatif TP ${colIndex}`;
+  const rawKode = normalizeTPCode(tp.kode, colIndex);
+  const parsedNum = extractTPOrderNumber(rawKode);
+  if (Number.isInteger(parsedNum) && parsedNum === colIndex) {
+    return `Formatif TP ${colIndex}`;
+  }
+  return `Formatif TP ${colIndex} (${rawKode})`;
+}
+
+export interface ExportGradesWorkbookParams {
+  students: Student[];
+  subjects: Subject[];
+  grades: GradeRecord[];
+  tujuanPembelajaranList: TujuanPembelajaran[];
+  activeSemester: string;
+  academicYear?: string;
+  className?: string;
+  scope: 'selected' | 'all';
+  selectedSubjectId?: string;
+  filterAgama?: 'Semua' | AgamaType;
+}
+
+// 3b. UNDUH NILAI YANG SUDAH DIINPUT (SEKALIGUS TEMPLATE NILAI PER MATA PELAJARAN)
+export function exportGradesWorkbook(params: ExportGradesWorkbookParams): XLSX.WorkBook {
+  const {
+    students,
+    subjects,
+    grades,
+    tujuanPembelajaranList,
+    activeSemester,
+    academicYear = '',
+    className = '',
+    scope,
+    selectedSubjectId,
+    filterAgama = 'Semua'
+  } = params;
+
+  const wb = XLSX.utils.book_new();
+  const usedSheetNames = new Set<string>();
+  const normSem = normalizeSemester(activeSemester);
+
+  const safeStudents = students || [];
+  const safeSubjects = subjects || [];
+  const safeGrades = grades || [];
+  const safeTPs = tujuanPembelajaranList || [];
+
+  const getTPsForSubjectAndAgama = (subject: Subject, agama?: AgamaType | 'Semua'): TujuanPembelajaran[] => {
+    const isAgm = isAgamaSubject(subject);
+    return sortTPList(
+      safeTPs.filter(tp => {
+        if (tp.mapelId !== subject.id) return false;
+        if (!isTPForSemester(tp, normSem)) return false;
+        if (isAgm) {
+          const targetAgama = agama && agama !== 'Semua' ? agama : 'Islam';
+          if (tp.agama && tp.agama !== 'Semua' && tp.agama !== targetAgama) return false;
+          if (!tp.agama && targetAgama !== 'Islam') return false;
+        }
+        return true;
+      })
+    );
+  };
+
+  const buildSubjectSheetData = (
+    subject: Subject,
+    targetStudents: Student[],
+    forcedTPCount?: number
+  ): { aoa: any[][]; tpCount: number; cols: Array<{ wch: number }> } => {
+    const isAgm = isAgamaSubject(subject);
+
+    let referenceTPs = getTPsForSubjectAndAgama(
+      subject,
+      isAgm ? (filterAgama !== 'Semua' ? filterAgama : 'Islam') : undefined
+    );
+
+    if (isAgm && filterAgama === 'Semua') {
+      // Ensure column width covers the religion with the most TPs
+      let maxRelTPs = referenceTPs;
+      AGAMA_LIST.forEach(rel => {
+        const relTPs = getTPsForSubjectAndAgama(subject, rel);
+        if (relTPs.length > maxRelTPs.length) {
+          maxRelTPs = relTPs;
+        }
+      });
+      referenceTPs = maxRelTPs;
+    }
+
+    // Check if any student has Formatif_TP{N} grades beyond configured TPs
+    let maxGradeTPIdx = 0;
+    safeGrades
+      .filter(g => g.mapelId === subject.id && normalizeSemester(g.semester) === normSem)
+      .forEach(g => {
+        const m = String(g.jenis).match(/^Formatif_TP(\d+)$/i);
+        if (m) {
+          const n = parseInt(m[1], 10);
+          if (n > maxGradeTPIdx) maxGradeTPIdx = n;
+        }
+      });
+
+    const baseTPCount = Math.max(referenceTPs.length, maxGradeTPIdx) || 4;
+    const tpCount = forcedTPCount ? Math.max(forcedTPCount, baseTPCount) : baseTPCount;
+
+    const headers: string[] = [
+      'No Absen',
+      'NISN',
+      'Nama Siswa',
+      'Kode Mapel',
+      'Nama Mata Pelajaran',
+      'Semester'
+    ];
+
+    for (let i = 0; i < tpCount; i++) {
+      headers.push(formatTPExportHeader(referenceTPs[i], i));
+    }
+
+    headers.push('Sumatif Tengah Sem (STS)');
+    headers.push('Sumatif Akhir Sem (SAS)');
+    headers.push('Nilai Akhir (NA)');
+    headers.push('Predikat');
+
+    const rows = targetStudents.map((student, idx) => {
+      const studentSubGrades = safeGrades.filter(
+        g =>
+          g.siswaId === student.id &&
+          g.mapelId === subject.id &&
+          normalizeSemester(g.semester) === normSem
+      );
+
+      const studentTPs = isAgm ? getTPsForSubjectAndAgama(subject, student.agama) : referenceTPs;
+      const rowCode = isAgm ? getReligionSubjectCode(student.agama, subject.kode) : subject.kode;
+      const rowName = isAgm ? getReligionSubjectName(student.agama, subject.nama) : subject.nama;
+
+      const row: any[] = [
+        student.nomorAbsen || idx + 1,
+        student.nisn,
+        student.nama,
+        rowCode,
+        rowName,
+        normSem
+      ];
+
+      const formatifNumericValues: number[] = [];
+      for (let i = 0; i < tpCount; i++) {
+        const tpItem = studentTPs[i];
+        let val: number | '' = '';
+        if (tpItem) {
+          val = resolveStudentTPScoreForExport(studentSubGrades, tpItem, i);
+        } else {
+          const fallbackRec = studentSubGrades.find(g => g.jenis === `Formatif_TP${i + 1}`);
+          val = fallbackRec !== undefined ? fallbackRec.nilai : '';
+        }
+        row.push(val);
+        if (typeof val === 'number') {
+          formatifNumericValues.push(val);
+        }
+      }
+
+      const stsRec = studentSubGrades.find(g => g.jenis === 'Sumatif_STS');
+      const sasRec = studentSubGrades.find(g => g.jenis === 'Sumatif_SAS');
+      const stsVal: number | '' = stsRec !== undefined ? stsRec.nilai : '';
+      const sasVal: number | '' = sasRec !== undefined ? sasRec.nilai : '';
+
+      row.push(stsVal);
+      row.push(sasVal);
+
+      const hasAnyScore =
+        formatifNumericValues.length > 0 || typeof stsVal === 'number' || typeof sasVal === 'number';
+      if (hasAnyScore) {
+        const formatifAvg =
+          formatifNumericValues.length > 0
+            ? Math.round(
+                formatifNumericValues.reduce((sum, v) => sum + v, 0) / formatifNumericValues.length
+              )
+            : 0;
+        const stsNum = typeof stsVal === 'number' ? stsVal : 0;
+        const sasNum = typeof sasVal === 'number' ? sasVal : 0;
+        const na = Math.round(formatifAvg * 0.4 + stsNum * 0.3 + sasNum * 0.3);
+        const predikat = na >= 90 ? 'A' : na >= 80 ? 'B' : na >= 70 ? 'C' : 'D';
+        row.push(na);
+        row.push(predikat);
+      } else {
+        row.push('');
+        row.push('');
+      }
+
+      return row;
+    });
+
+    const cols = [
+      { wch: 10 },
+      { wch: 16 },
+      { wch: 28 },
+      { wch: 14 },
+      { wch: 34 },
+      { wch: 14 }
+    ];
+    for (let i = 0; i < tpCount; i++) {
+      cols.push({ wch: 18 });
+    }
+    cols.push({ wch: 24 }, { wch: 24 }, { wch: 16 }, { wch: 12 });
+
+    return { aoa: [headers, ...rows], tpCount, cols };
+  };
+
+  if (scope === 'selected') {
+    const primarySubject =
+      (selectedSubjectId ? safeSubjects.find(s => s.id === selectedSubjectId) : null) || safeSubjects[0];
+
+    if (primarySubject) {
+      const targetStudents =
+        isAgamaSubject(primarySubject) && filterAgama !== 'Semua'
+          ? safeStudents.filter(s => s.agama === filterAgama)
+          : safeStudents;
+
+      const { aoa, cols } = buildSubjectSheetData(primarySubject, targetStudents);
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = cols;
+      XLSX.utils.book_append_sheet(wb, ws, sanitizeSheetName('Nilai_Siswa', usedSheetNames));
+    }
+  } else {
+    // Export ALL subjects:
+    // Sheet 1 ('Nilai_Siswa'): Combined rows for all subjects (using maxTPCount across all subjects) so re-importing restores all subjects at once
+    let globalMaxTPCount = 4;
+    safeSubjects.forEach(sub => {
+      const subTPs = safeTPs.filter(tp => tp.mapelId === sub.id && isTPForSemester(tp, normSem));
+      if (isAgamaSubject(sub)) {
+        AGAMA_LIST.forEach(rel => {
+          const count = subTPs.filter(
+            tp => !tp.agama || tp.agama === 'Semua' || tp.agama === rel
+          ).length;
+          if (count > globalMaxTPCount) globalMaxTPCount = count;
+        });
+      } else if (subTPs.length > globalMaxTPCount) {
+        globalMaxTPCount = subTPs.length;
+      }
+
+      safeGrades
+        .filter(g => g.mapelId === sub.id && normalizeSemester(g.semester) === normSem)
+        .forEach(g => {
+          const m = String(g.jenis).match(/^Formatif_TP(\d+)$/i);
+          if (m) {
+            const n = parseInt(m[1], 10);
+            if (n > globalMaxTPCount) globalMaxTPCount = n;
+          }
+        });
+    });
+
+    const masterHeaders: string[] = [
+      'No Absen',
+      'NISN',
+      'Nama Siswa',
+      'Kode Mapel',
+      'Nama Mata Pelajaran',
+      'Semester'
+    ];
+    for (let i = 1; i <= globalMaxTPCount; i++) {
+      masterHeaders.push(`Formatif TP ${i}`);
+    }
+    masterHeaders.push(
+      'Sumatif Tengah Sem (STS)',
+      'Sumatif Akhir Sem (SAS)',
+      'Nilai Akhir (NA)',
+      'Predikat'
+    );
+
+    const masterRows: any[][] = [];
+    const perSubjectSheets: Array<{ name: string; aoa: any[][]; cols: Array<{ wch: number }> }> = [];
+
+    safeSubjects.forEach(sub => {
+      const masterData = buildSubjectSheetData(sub, safeStudents, globalMaxTPCount);
+      masterRows.push(...masterData.aoa.slice(1));
+
+      const individualData = buildSubjectSheetData(sub, safeStudents);
+      perSubjectSheets.push({
+        name: sanitizeSheetName(`Nilai_${sub.kode}`, usedSheetNames),
+        aoa: individualData.aoa,
+        cols: individualData.cols
+      });
+    });
+
+    const masterCols = [
+      { wch: 10 },
+      { wch: 16 },
+      { wch: 28 },
+      { wch: 14 },
+      { wch: 34 },
+      { wch: 14 }
+    ];
+    for (let i = 0; i < globalMaxTPCount; i++) {
+      masterCols.push({ wch: 16 });
+    }
+    masterCols.push({ wch: 24 }, { wch: 24 }, { wch: 16 }, { wch: 12 });
+
+    const wsMaster = XLSX.utils.aoa_to_sheet([masterHeaders, ...masterRows]);
+    wsMaster['!cols'] = masterCols;
+    XLSX.utils.book_append_sheet(wb, wsMaster, sanitizeSheetName('Nilai_Siswa', usedSheetNames));
+
+    perSubjectSheets.forEach(item => {
+      const wsSub = XLSX.utils.aoa_to_sheet(item.aoa);
+      wsSub['!cols'] = item.cols;
+      XLSX.utils.book_append_sheet(wb, wsSub, item.name);
+    });
+  }
+
+  // Sheet: Tujuan_Pembelajaran (TP definitions for active semester)
+  const tpHeaders = [
+    'Kode Mapel',
+    'Nama Mata Pelajaran',
+    'Kode TP',
+    'Lingkup Materi / Bab',
+    'Deskripsi Rumusan Tujuan Pembelajaran',
+    'Semester',
+    'Fase',
+    'KKTP',
+    'Ringkasan Rapor Saat Tercapai',
+    'Ringkasan Rapor Saat Perlu Bimbingan',
+    'Agama'
+  ];
+
+  const relevantTPs = sortTPList(
+    safeTPs.filter(tp => {
+      if (!isTPForSemester(tp, normSem)) return false;
+      if (scope === 'selected' && selectedSubjectId && tp.mapelId !== selectedSubjectId) return false;
+      return true;
+    })
+  );
+
+  const tpRows = relevantTPs.map(tp => {
+    const sub = safeSubjects.find(s => s.id === tp.mapelId);
+    return [
+      sub?.kode || '',
+      sub?.nama || '',
+      tp.kode,
+      tp.lingkupMateri,
+      tp.deskripsi,
+      tp.semester,
+      tp.fase || '',
+      tp.kktp || sub?.kktp || 75,
+      tp.ringkasanRaporTuntas || '',
+      tp.ringkasanRaporPerluBimbingan || '',
+      tp.agama || ''
+    ];
+  });
+
+  const wsTP = XLSX.utils.aoa_to_sheet([tpHeaders, ...tpRows]);
+  wsTP['!cols'] = [
+    { wch: 14 },
+    { wch: 32 },
+    { wch: 14 },
+    { wch: 28 },
+    { wch: 45 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 12 },
+    { wch: 38 },
+    { wch: 38 },
+    { wch: 16 }
+  ];
+  XLSX.utils.book_append_sheet(wb, wsTP, sanitizeSheetName('Tujuan_Pembelajaran', usedSheetNames));
+
+  // Sheet: Daftar_Mata_Pelajaran
+  const mapelHeaders = ['Kode Mapel', 'Nama Mata Pelajaran', 'KKTP (Target Minimal)', 'Guru Pengampu'];
+  const mapelRows = safeSubjects.map(s => [s.kode, s.nama, s.kktp, s.guruPengampu]);
+  const wsMapel = XLSX.utils.aoa_to_sheet([mapelHeaders, ...mapelRows]);
+  wsMapel['!cols'] = [{ wch: 15 }, { wch: 35 }, { wch: 22 }, { wch: 25 }];
+  XLSX.utils.book_append_sheet(wb, wsMapel, sanitizeSheetName('Daftar_Mata_Pelajaran', usedSheetNames));
+
+  // Sheet: Petunjuk_Pengisian
+  const petunjukRows = [
+    ['DATA NILAI & TEMPLATE IMPOR KURIKULUM MERDEKA'],
+    [`Kelas: ${className || '-'} | Semester: ${normSem}${academicYear ? ` | Tahun Pelajaran: ${academicYear}` : ''}`],
+    [''],
+    ['1. Sheet "Nilai_Siswa" berisi nilai yang sudah diinput dan sekaligus siap dijadikan template nilai.'],
+    ['2. Anda dapat mengedit, melengkapi, atau menambah nilai (0 - 100) pada kolom Formatif TP 1, Formatif TP 2, dst., STS, dan SAS.'],
+    ['3. Kolom "Nilai Akhir (NA)" dan "Predikat" bersifat informasi rekap otomatis dan tidak akan menimpa input manual saat diimpor.'],
+    ['4. File Excel ini mendukung jumlah TP tidak terbatas (TP 1, TP 2, TP 3, ... TP N sesuai kebutuhan per semester).'],
+    ['5. Untuk mengimpor kembali perubahan dari file ini, buka Menu "Import Excel" -> pilih kategori "Daftar Nilai Siswa" (atau melalui "Unggah Template & Kelola TP").']
+  ];
+  const wsPetunjuk = XLSX.utils.aoa_to_sheet(petunjukRows);
+  wsPetunjuk['!cols'] = [{ wch: 100 }];
+  XLSX.utils.book_append_sheet(wb, wsPetunjuk, sanitizeSheetName('Petunjuk_Pengisian', usedSheetNames));
 
   return wb;
 }
@@ -1668,7 +2092,12 @@ export function parseTeachersFromSheet(ws: XLSX.WorkSheet): ParsedExcelResult<Pa
 export function findGradeWorksheet(wb: XLSX.WorkBook): { sheetName: string; ws: XLSX.WorkSheet } | null {
   if (!wb || !wb.SheetNames || wb.SheetNames.length === 0) return null;
 
-  // 1. Direct name match
+  // 1. Direct name match (prioritize Nilai_Siswa master sheet when multiple subject sheets exist)
+  const exactMaster = wb.SheetNames.find(name => /^nilai_siswa$/i.test(name.trim()));
+  if (exactMaster) {
+    return { sheetName: exactMaster, ws: wb.Sheets[exactMaster] };
+  }
+
   const candidateNames = wb.SheetNames.filter(name =>
     /nilai|grade|penilaian|asesmen|leger/i.test(name) && !/tujuan|tp/i.test(name)
   );
@@ -1964,6 +2393,11 @@ export function parseGradesFromSheet(
     const lower = header.toLowerCase().trim();
     if (!lower) return;
 
+    // Skip calculated summary / descriptive columns so re-uploading exported gradebooks stays clean
+    if (/nilai\s*akhir|\bna\b|predikat|ketercapaian|deskripsi|rata[\s-]*rata/i.test(lower)) {
+      return;
+    }
+
     // Check STS (Sumatif Tengah Semester)
     if (/sumatif.*tengah|tengah.*sem|\bsts\b|\bpts\b|\bmid\b|\buts\b/i.test(lower)) {
       assessmentCols.push({ colIdx, type: 'Sumatif_STS', label: header });
@@ -1976,23 +2410,23 @@ export function parseGradesFromSheet(
       return;
     }
 
-    // Check Formatif TP
-    // Matches: "Formatif TP 1", "Formatif TP1", "TP 1", "TP1", "TP.1", "Formatif 1", "Nilai TP 1"
+    // Check Formatif TP (unlimited TP numbers per subject/semester)
+    // Matches: "Formatif TP 1", "Formatif TP1", "TP 1", "TP1", "TP.1", "Formatif 1", "Nilai TP 1", "Formatif TP 5 (TP 6)"
     const tpMatch = lower.match(/(?:formatif\s*)?tp[\s._-]*(\d+)/i) || lower.match(/^formatif\s*(\d+)$/i);
     if (tpMatch) {
       const tpNum = parseInt(tpMatch[1], 10);
-      if (tpNum >= 1 && tpNum <= 20) {
+      if (tpNum >= 1) {
         assessmentCols.push({ colIdx, type: `Formatif_TP${tpNum}` as AssessmentType, label: header });
         return;
       }
     }
   });
 
-  // If no specific assessment columns found, check columns containing "Nilai"
+  // If no specific assessment columns found, check columns containing "Nilai" (excluding summary columns)
   if (assessmentCols.length === 0) {
     rawHeaders.forEach((header, colIdx) => {
       const lower = header.toLowerCase();
-      if (lower.includes('nilai')) {
+      if (lower.includes('nilai') && !/nilai\s*akhir/i.test(lower)) {
         assessmentCols.push({ colIdx, type: 'Formatif_TP1', label: header });
       }
     });

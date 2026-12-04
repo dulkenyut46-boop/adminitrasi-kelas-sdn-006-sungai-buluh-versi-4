@@ -1,6 +1,6 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
-import { Student, normalizeSemester } from '../../types';
+import { Student, normalizeSemester, isTPForSemester, sortTPList, extractTPOrderNumber } from '../../types';
 import { Modal } from '../common/Modal';
 import { isAgamaSubject, getReligionSubjectName, getReligionSubjectCode } from '../../utils/agamaHelper';
 import {
@@ -46,7 +46,8 @@ export const ModalDetailNilaiSiswa: React.FC<ModalDetailNilaiSiswaProps> = ({
     getStudentReport,
     getStudentAttendanceStats,
     getStudentKokurikulerInfo,
-    grades
+    grades,
+    tujuanPembelajaranList
   } = useApp();
 
   const studentGrades = getAllGradesForStudent(student.id);
@@ -54,6 +55,46 @@ export const ModalDetailNilaiSiswa: React.FC<ModalDetailNilaiSiswaProps> = ({
   const attStats = getStudentAttendanceStats(student.id);
   const kokurInfo = getStudentKokurikulerInfo(student.id);
   const kokurDesc = report.deskripsiKokurikuler?.trim() || kokurInfo.deskripsi;
+
+  const activeSem = normalizeSemester(schoolInfo.semester);
+  const maxTPCount = React.useMemo(() => {
+    let maxCount = 4;
+    studentGrades.forEach(item => {
+      const subTPs = sortTPList(
+        (tujuanPembelajaranList || []).filter(tp => {
+          if (tp.mapelId !== item.subject.id) return false;
+          if (!isTPForSemester(tp, activeSem)) return false;
+          if (isAgamaSubject(item.subject)) {
+            if (tp.agama && tp.agama !== 'Semua' && tp.agama !== student.agama) return false;
+            if (!tp.agama && student.agama !== 'Islam') return false;
+          }
+          return true;
+        })
+      );
+      if (subTPs.length > maxCount) maxCount = subTPs.length;
+
+      (grades || [])
+        .filter(
+          g =>
+            g.siswaId === student.id &&
+            g.mapelId === item.subject.id &&
+            normalizeSemester(g.semester) === activeSem
+        )
+        .forEach(g => {
+          const m = String(g.jenis).match(/^Formatif_TP(\d+)$/i);
+          if (m) {
+            const n = parseInt(m[1], 10);
+            if (n > maxCount) maxCount = n;
+          }
+        });
+    });
+    return maxCount;
+  }, [studentGrades, tujuanPembelajaranList, grades, student.id, student.agama, activeSem]);
+
+  const tpIndices = React.useMemo(
+    () => Array.from({ length: maxTPCount }, (_, idx) => idx),
+    [maxTPCount]
+  );
 
   const totalScore = studentGrades.reduce((sum, g) => sum + g.nilaiAkhir, 0);
   const avgScore = studentGrades.length > 0 ? +(totalScore / studentGrades.length).toFixed(1) : 0;
@@ -179,10 +220,11 @@ export const ModalDetailNilaiSiswa: React.FC<ModalDetailNilaiSiswaProps> = ({
                   <th className="py-2.5 px-3 w-10 text-center">No</th>
                   <th className="py-2.5 px-3 min-w-[160px]">Mata Pelajaran</th>
                   <th className="py-2.5 px-2 text-center w-14">KKTP</th>
-                  <th className="py-2.5 px-2 text-center w-16">TP 1</th>
-                  <th className="py-2.5 px-2 text-center w-16">TP 2</th>
-                  <th className="py-2.5 px-2 text-center w-16">TP 3</th>
-                  <th className="py-2.5 px-2 text-center w-16">TP 4</th>
+                  {tpIndices.map(tpIdx => (
+                    <th key={`th-tp-${tpIdx}`} className="py-2.5 px-2 text-center w-16">
+                      TP {tpIdx + 1}
+                    </th>
+                  ))}
                   <th className="py-2.5 px-2 text-center w-16 bg-blue-50/50 dark:bg-blue-950/20 text-blue-900 dark:text-blue-300">
                     ASTS
                   </th>
@@ -198,16 +240,23 @@ export const ModalDetailNilaiSiswa: React.FC<ModalDetailNilaiSiswaProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {studentGrades.map((item, idx) => {
-                  const activeSem = normalizeSemester(schoolInfo.semester);
                   const subjectGrades = grades.filter(
-                    g => g.siswaId === student.id && 
-                         g.mapelId === item.subject.id &&
-                         normalizeSemester(g.semester) === activeSem
+                    g =>
+                      g.siswaId === student.id &&
+                      g.mapelId === item.subject.id &&
+                      normalizeSemester(g.semester) === activeSem
                   );
-                  const tp1 = subjectGrades.find(g => g.jenis === 'Formatif_TP1')?.nilai ?? '-';
-                  const tp2 = subjectGrades.find(g => g.jenis === 'Formatif_TP2')?.nilai ?? '-';
-                  const tp3 = subjectGrades.find(g => g.jenis === 'Formatif_TP3')?.nilai ?? '-';
-                  const tp4 = subjectGrades.find(g => g.jenis === 'Formatif_TP4')?.nilai ?? '-';
+                  const subjectTPs = sortTPList(
+                    (tujuanPembelajaranList || []).filter(tp => {
+                      if (tp.mapelId !== item.subject.id) return false;
+                      if (!isTPForSemester(tp, activeSem)) return false;
+                      if (isAgamaSubject(item.subject)) {
+                        if (tp.agama && tp.agama !== 'Semua' && tp.agama !== student.agama) return false;
+                        if (!tp.agama && student.agama !== 'Islam') return false;
+                      }
+                      return true;
+                    })
+                  );
 
                   const isTuntas = item.nilaiAkhir >= item.subject.kktp;
 
@@ -236,10 +285,24 @@ export const ModalDetailNilaiSiswa: React.FC<ModalDetailNilaiSiswaProps> = ({
                       <td className="py-2.5 px-2 text-center font-mono text-slate-500">
                         {item.subject.kktp}
                       </td>
-                      <td className="py-2.5 px-2 text-center font-mono">{tp1}</td>
-                      <td className="py-2.5 px-2 text-center font-mono">{tp2}</td>
-                      <td className="py-2.5 px-2 text-center font-mono">{tp3}</td>
-                      <td className="py-2.5 px-2 text-center font-mono">{tp4}</td>
+                      {tpIndices.map(tpIdx => {
+                        const tp = subjectTPs[tpIdx];
+                        const primaryKey = `Formatif_TP${tpIdx + 1}`;
+                        const tpNum = tp ? extractTPOrderNumber(tp.kode) : NaN;
+                        const codeKey = Number.isInteger(tpNum) && tpNum >= 1 ? `Formatif_TP${tpNum}` : '';
+                        const rec =
+                          subjectGrades.find(g => g.jenis === primaryKey) ||
+                          (tp
+                            ? subjectGrades.find(g => g.jenis === `Formatif_${tp.id}` || g.jenis === tp.kode)
+                            : undefined) ||
+                          (codeKey ? subjectGrades.find(g => g.jenis === codeKey) : undefined);
+                        const val = rec !== undefined ? rec.nilai : '-';
+                        return (
+                          <td key={`td-tp-${item.subject.id}-${tpIdx}`} className="py-2.5 px-2 text-center font-mono">
+                            {val}
+                          </td>
+                        );
+                      })}
                       <td className="py-2.5 px-2 text-center font-mono font-bold text-blue-700 dark:text-blue-300 bg-blue-50/30 dark:bg-blue-950/10">
                         {item.sumatifSts}
                       </td>

@@ -44,8 +44,11 @@ import {
   Cloud,
   CloudUpload,
   CloudOff,
-  RefreshCw
+  RefreshCw,
+  AlertTriangle,
+  ExternalLink
 } from 'lucide-react';
+import { firebaseProjectInfo } from '../../firebase';
 
 export const PengaturanView: React.FC = () => {
   const {
@@ -1258,16 +1261,16 @@ export const PengaturanView: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  disabled={isManualFirebaseAction || firebaseStatus === 'syncing'}
+                  disabled={isManualFirebaseAction || firebaseStatus === 'syncing' || firebaseStatus === 'quota_exceeded'}
                   onClick={async () => {
                     setIsManualFirebaseAction(true);
-                    await syncNowToFirebase(false, true);
+                    await syncNowToFirebase(false, false);
                     setIsManualFirebaseAction(false);
                   }}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-60"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <CloudUpload className="h-3.5 w-3.5" />
-                  <span>Sinkronkan ke Firebase</span>
+                  <span>{firebaseStatus === 'quota_exceeded' ? 'Dijeda (Kuota Penuh)' : 'Sinkronkan ke Firebase'}</span>
                 </button>
                 <button
                   type="button"
@@ -1295,6 +1298,38 @@ export const PengaturanView: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {firebaseStatus === 'quota_exceeded' && (
+              <div className="mt-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/70 p-3.5 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-1.5">
+                  <p className="font-bold">Kuota Penulisan Harian Gratis Firestore Tercapai</p>
+                  <p className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-300">
+                    Batas penulisan harian gratis Firestore saat ini telah penuh dan akan direset otomatis keesokan harinya. Seluruh data tetap tersimpan aman di perangkat dan sinkronisasi otomatis ke cloud dijeda sementara.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <a
+                      href={`https://console.firebase.google.com/project/${firebaseProjectInfo.projectId}/firestore/databases/${firebaseProjectInfo.firestoreDatabaseId}/data?openUpgradeDialog=true`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition-colors"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>Upgrade Database Firebase</span>
+                    </a>
+                    <a
+                      href="https://firebase.google.com/pricing#cloud-firestore"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 text-[11px] font-bold transition-colors"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>Paket Spark &amp; Enterprise</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 shadow-sm space-y-4">

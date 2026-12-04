@@ -7,7 +7,9 @@ import {
   createCloudBackup,
   listCloudBackups,
   fetchCloudBackupJson,
-  deleteCloudBackup
+  deleteCloudBackup,
+  isFirestoreQuotaPaused,
+  isQuotaExceededError
 } from '../../services/firestoreSync';
 import {
   Cloud,
@@ -80,6 +82,12 @@ export const OnlineBackupSection: React.FC<OnlineBackupSectionProps> = ({ onRest
 
   const handleCreateBackup = async () => {
     if (isBackingUp) return;
+    if (isFirestoreQuotaPaused()) {
+      const msg = 'Kuota penulisan harian gratis Firestore sedang penuh hingga reset besok. Gunakan unduh JSON lokal sementara.';
+      setErrorMessage(msg);
+      addToast('warning', 'Kuota Cloud Penuh', msg);
+      return;
+    }
     setIsBackingUp(true);
     setErrorMessage(null);
 
@@ -98,12 +106,18 @@ export const OnlineBackupSection: React.FC<OnlineBackupSectionProps> = ({ onRest
         `Cadangan "${created.label}" berhasil disimpan aman ke Cloud Server.`
       );
     } catch (err: any) {
-      setErrorMessage('Gagal menyimpan cadangan online ke server. Pastikan koneksi internet aktif.');
-      addToast(
-        'error',
-        'Backup Online Gagal',
-        'Tidak dapat mengunggah data ke server cloud saat ini.'
-      );
+      if (isQuotaExceededError(err)) {
+        const msg = 'Kuota penulisan harian gratis Firestore telah tercapai dan akan direset keesokan harinya.';
+        setErrorMessage(msg);
+        addToast('warning', 'Kuota Cloud Penuh', msg);
+      } else {
+        setErrorMessage('Gagal menyimpan cadangan online ke server. Pastikan koneksi internet aktif.');
+        addToast(
+          'error',
+          'Backup Online Gagal',
+          'Tidak dapat mengunggah data ke server cloud saat ini.'
+        );
+      }
     } finally {
       setIsBackingUp(false);
     }

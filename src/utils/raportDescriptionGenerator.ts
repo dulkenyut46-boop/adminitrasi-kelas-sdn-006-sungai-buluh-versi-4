@@ -120,7 +120,7 @@ export function generateSpecificReportDescription(params: {
     activeTPList.forEach((tp, idx) => {
       const type: AssessmentType = `Formatif_TP${idx + 1}` as AssessmentType;
       const tpNum = extractTPOrderNumber(tp.kode);
-      const codeType = Number.isInteger(tpNum) && tpNum >= 1 && tpNum <= 20 ? `Formatif_TP${tpNum}` : '';
+      const codeType = Number.isInteger(tpNum) && tpNum >= 1 ? `Formatif_TP${tpNum}` : '';
 
       // Find student's grade for this TP by Formatif_TP{N}, Formatif_{id}, tp.kode, or Formatif_TP{tpNum}
       const gradeRecord =

@@ -15,6 +15,7 @@ import { BadgeStatus } from '../common/BadgeStatus';
 import { MataPelajaranDanTPSection } from './MataPelajaranDanTPSection';
 import { EkstrakurikulerSection } from './EkstrakurikulerSection';
 import { ModalCetakLeger } from '../raport/ModalCetakLeger';
+import { downloadWorkbook, exportGradesWorkbook } from '../../utils/excelHelper';
 import {
   GraduationCap,
   BookOpen,
@@ -44,7 +45,9 @@ import {
   Check,
   Target,
   RotateCcw,
-  Upload
+  Upload,
+  Download,
+  FileSpreadsheet
 } from 'lucide-react';
 
 export const PenilaianView: React.FC = () => {
@@ -187,7 +190,7 @@ export const PenilaianView: React.FC = () => {
   ): { assessmentKey: AssessmentType; scoreVal: number } => {
     const primaryKey = `Formatif_TP${idx + 1}` as AssessmentType;
     const tpNum = extractTPOrderNumber(tp.kode);
-    const codeKey = Number.isInteger(tpNum) && tpNum >= 1 && tpNum <= 20
+    const codeKey = Number.isInteger(tpNum) && tpNum >= 1
       ? (`Formatif_TP${tpNum}` as AssessmentType)
       : undefined;
 
@@ -220,9 +223,19 @@ export const PenilaianView: React.FC = () => {
     saveGrade(siswaId, selectedSubjectId, type, score, undefined, activeSemester);
   };
 
+  // Helper: compute next sequential TP number without collision
+  const getNextTPNumber = (extraOffset = 0) => {
+    const maxExistingNum = currentSubjectTPs.reduce((max, tp, idx) => {
+      const parsed = extractTPOrderNumber(tp.kode);
+      const candidate = Number.isFinite(parsed) ? Math.floor(parsed) : idx + 1;
+      return candidate > max ? candidate : max;
+    }, 0);
+    return maxExistingNum + 1 + extraOffset;
+  };
+
   // Quick Open Modal for Add TP
   const openAddTPModal = () => {
-    const nextIdx = currentSubjectTPs.length + 1;
+    const nextIdx = getNextTPNumber();
     setTpModalMode('add');
     setEditingTPId(null);
     setQuickTpForm({
@@ -253,15 +266,15 @@ export const PenilaianView: React.FC = () => {
     setIsQuickAddTPModalOpen(true);
   };
 
-  // Quick Save TP
-  const handleSaveQuickTP = (e: React.FormEvent) => {
-    e.preventDefault();
+  // Quick Save TP (supports saving and immediately adding next TP without limit)
+  const submitQuickTP = (keepOpen: boolean) => {
     if (!quickTpForm.lingkupMateri.trim() || !quickTpForm.deskripsi.trim()) {
       addToast('error', 'Validasi Gagal', 'Lingkup Materi/Bab dan Rumusan Kalimat TP wajib diisi.');
       return;
     }
 
     if (tpModalMode === 'add') {
+      const targetAgama = isAgama && filterAgama !== 'Semua' ? filterAgama : undefined;
       addTP({
         mapelId: currentSubject.id,
         kode: quickTpForm.kode.trim(),
@@ -271,9 +284,28 @@ export const PenilaianView: React.FC = () => {
         fase: `Fase ${schoolInfo.className.includes('1') || schoolInfo.className.includes('2') ? 'A' : schoolInfo.className.includes('3') || schoolInfo.className.includes('4') ? 'B' : 'C'}`,
         kktp: quickTpForm.kktp,
         ringkasanRaporTuntas: quickTpForm.ringkasanRaporTuntas.trim() || `memahami materi ${quickTpForm.lingkupMateri}`,
-        ringkasanRaporPerluBimbingan: quickTpForm.ringkasanRaporPerluBimbingan.trim() || `penguasaan materi ${quickTpForm.lingkupMateri}`
+        ringkasanRaporPerluBimbingan: quickTpForm.ringkasanRaporPerluBimbingan.trim() || `penguasaan materi ${quickTpForm.lingkupMateri}`,
+        agama: targetAgama
       });
       addToast('success', 'TP Berhasil Ditambahkan', `${quickTpForm.kode} aktif otomatis pada tabel input nilai mapel ${currentSubject.nama}.`);
+
+      if (keepOpen) {
+        const currentParsed = extractTPOrderNumber(quickTpForm.kode);
+        const nextNum = Math.max(
+          getNextTPNumber(1),
+          Number.isFinite(currentParsed) ? Math.floor(currentParsed) + 1 : 1
+        );
+        setQuickTpForm({
+          kode: `TP ${nextNum}`,
+          lingkupMateri: `Bab ${nextNum}: Lingkup Materi Baru`,
+          deskripsi: '',
+          semester: quickTpForm.semester,
+          kktp: currentSubject?.kktp || 75,
+          ringkasanRaporTuntas: '',
+          ringkasanRaporPerluBimbingan: ''
+        });
+        return;
+      }
     } else if (editingTPId) {
       updateTP(editingTPId, {
         kode: quickTpForm.kode.trim(),
@@ -288,6 +320,49 @@ export const PenilaianView: React.FC = () => {
     }
 
     setIsQuickAddTPModalOpen(false);
+  };
+
+  const handleSaveQuickTP = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitQuickTP(false);
+  };
+
+  // Download inputted grades as reusable Excel template per subject or all subjects
+  const handleDownloadGradesExcel = (scope: 'selected' | 'all') => {
+    try {
+      const wb = exportGradesWorkbook({
+        students: safeStudents,
+        subjects: safeSubjects,
+        grades: safeGrades,
+        tujuanPembelajaranList: safeTPs,
+        activeSemester,
+        academicYear: schoolInfo.academicYear,
+        className: schoolInfo.className,
+        scope,
+        selectedSubjectId: currentSubject?.id,
+        filterAgama
+      });
+
+      const semTag = activeSemester === '1 (Ganjil)' ? 'Sem1' : 'Sem2';
+      const classTag = (schoolInfo.className || 'Kelas').replace(/\s+/g, '_');
+      const subjectTag =
+        scope === 'selected' && currentSubject
+          ? currentSubject.kode.replace(/[^a-zA-Z0-9_-]/g, '_')
+          : 'Semua_Mapel';
+      const filename = `Nilai_Template_${subjectTag}_${semTag}_${classTag}.xlsx`;
+
+      downloadWorkbook(wb, filename);
+      addToast(
+        'success',
+        'Nilai & Template Berhasil Diunduh',
+        scope === 'selected' && currentSubject
+          ? `Nilai ${currentSubject.nama} (${activeSemester}) berhasil diunduh ke ${filename} dan siap dijadikan template nilai.`
+          : `Rekap nilai seluruh mata pelajaran (${activeSemester}) berhasil diunduh ke ${filename} beserta template per mapel.`
+      );
+    } catch (error) {
+      console.error('Export grades error:', error);
+      addToast('error', 'Gagal Mengunduh Nilai', 'Terjadi kesalahan saat mengekspor file Excel nilai.');
+    }
   };
 
   // Auto Generate Standard Kurikulum Merdeka TPs for Subject with 0 TPs
@@ -465,39 +540,61 @@ export const PenilaianView: React.FC = () => {
                   <GraduationCap className="h-6 w-6" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                       Daftar Nilai & Asesmen Kurikulum Merdeka
                     </h2>
                     <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                      TP Dinamis Otomatis
+                      TP Dinamis Tanpa Batas
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Setiap penambahan atau perubahan TP pada mapel akan <strong>langsung muncul otomatis</strong> di kolom asesmen formatif & deskripsi rapor.
+                    Bebas menambah TP tanpa batas per semester &mdash; nilai yang sudah diinput dapat diunduh menjadi file template nilai per mata pelajaran.
                   </p>
                 </div>
               </div>
 
-              {isTeacherOrAdmin && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    onClick={openAddTPModal}
-                    className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white px-3.5 py-1.5 text-xs font-bold shadow-sm shadow-blue-600/25 transition-all cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>+ Tambah TP ({currentSubject?.nama})</span>
-                  </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadGradesExcel('selected')}
+                  className="flex items-center gap-1.5 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer shadow-2xs"
+                  title={`Unduh nilai ${currentSubject?.nama || ''} yang sudah diinput sekaligus sebagai template nilai (.xlsx)`}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Unduh Nilai &amp; Template ({currentSubject?.kode})</span>
+                </button>
 
-                  <button
-                    onClick={() => setActiveSubTab('kelola_mapel_tp')}
-                    className="flex items-center gap-1.5 rounded-xl border border-cyan-300 dark:border-cyan-800 bg-cyan-50 dark:bg-cyan-950/40 px-3 py-1.5 text-xs font-bold text-cyan-800 dark:text-cyan-300 hover:bg-cyan-100 dark:hover:bg-cyan-900/50 transition-colors cursor-pointer"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>Unggah Template & Kelola TP</span>
-                  </button>
-                </div>
-              )}
+                <button
+                  type="button"
+                  onClick={() => handleDownloadGradesExcel('all')}
+                  className="flex items-center gap-1.5 rounded-xl border border-teal-300 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 px-3 py-1.5 text-xs font-bold text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 transition-colors cursor-pointer shadow-2xs"
+                  title="Unduh rekap nilai semua mata pelajaran sekaligus template per mapel (.xlsx)"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  <span>Unduh Semua Mapel (.xlsx)</span>
+                </button>
+
+                {isTeacherOrAdmin && (
+                  <>
+                    <button
+                      onClick={openAddTPModal}
+                      className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white px-3.5 py-1.5 text-xs font-bold shadow-sm shadow-blue-600/25 transition-all cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>+ Tambah TP ({currentSubject?.kode})</span>
+                    </button>
+
+                    <button
+                      onClick={() => setActiveSubTab('kelola_mapel_tp')}
+                      className="flex items-center gap-1.5 rounded-xl border border-cyan-300 dark:border-cyan-800 bg-cyan-50 dark:bg-cyan-950/40 px-3 py-1.5 text-xs font-bold text-cyan-800 dark:text-cyan-300 hover:bg-cyan-100 dark:hover:bg-cyan-900/50 transition-colors cursor-pointer"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Unggah Template & Kelola TP</span>
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             {/* Mata Pelajaran Tabs Selector */}
@@ -855,8 +952,8 @@ export const PenilaianView: React.FC = () => {
                 <table className="w-full text-left text-xs text-slate-600 dark:text-slate-300">
                   <thead className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:border-slate-800 dark:bg-slate-800/90 dark:text-slate-300">
                     <tr>
-                      <th className="px-3 py-3 text-center w-10">No</th>
-                      <th className="px-3 py-3 min-w-[160px]">Nama Siswa</th>
+                      <th className="px-3 py-3 text-center w-10 sticky left-0 z-20 bg-slate-50 dark:bg-slate-800">No</th>
+                      <th className="px-3 py-3 min-w-[160px] sticky left-10 z-20 bg-slate-50 dark:bg-slate-800 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Nama Siswa</th>
 
                       {/* DYNAMIC ACTIVE TP COLUMNS */}
                       {currentSubjectTPs.length > 0 ? (
@@ -972,12 +1069,12 @@ export const PenilaianView: React.FC = () => {
                           className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors"
                         >
                           {/* No */}
-                          <td className="px-3 py-2.5 text-center font-bold text-slate-900 dark:text-white">
+                          <td className="px-3 py-2.5 text-center font-bold text-slate-900 dark:text-white sticky left-0 z-10 bg-white dark:bg-slate-900">
                             {student.nomorAbsen}
                           </td>
 
                           {/* Name & Agama */}
-                          <td className="px-3 py-2.5 font-semibold text-slate-900 dark:text-white">
+                          <td className="px-3 py-2.5 font-semibold text-slate-900 dark:text-white sticky left-10 z-10 bg-white dark:bg-slate-900 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="truncate max-w-[200px]">{student.nama}</span>
                               {isAgama && (
@@ -1105,7 +1202,7 @@ export const PenilaianView: React.FC = () => {
             <div className="p-3 bg-blue-50 dark:bg-blue-950/40 rounded-xl border border-blue-100 dark:border-blue-900 text-xs text-blue-800 dark:text-blue-200">
               <p className="font-bold">Informasi Penilaian Kurikulum Merdeka:</p>
               <p className="mt-0.5">
-                TP yang Anda simpan akan <strong>otomatis langsung muncul sebagai kolom penilaian formatif</strong> pada mata pelajaran {currentSubject?.nama} dan menyusun deskripsi rapor secara cerdas.
+                Jumlah TP pada setiap semester <strong>tidak dibatasi</strong>. TP yang Anda simpan akan <strong>otomatis langsung muncul sebagai kolom penilaian formatif</strong> pada mata pelajaran {currentSubject?.nama}.
               </p>
             </div>
 
@@ -1204,14 +1301,24 @@ export const PenilaianView: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-4 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap justify-end gap-2 pt-4 border-t border-slate-200 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setIsQuickAddTPModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 rounded-xl"
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
               >
                 Batal
               </button>
+              {tpModalMode === 'add' && (
+                <button
+                  type="button"
+                  onClick={() => submitQuickTP(true)}
+                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800 rounded-xl cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Simpan &amp; Tambah TP Lagi</span>
+                </button>
+              )}
               <button
                 type="submit"
                 className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-md cursor-pointer"

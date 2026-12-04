@@ -138,7 +138,7 @@ export const ImportExcelView: React.FC = () => {
     {
       id: 'nilai',
       title: 'Daftar Nilai Siswa',
-      description: 'Formatif TP 1-4, Sumatif STS & SAS per mata pelajaran',
+      description: 'Formatif seluruh TP (TP 1, TP 2, dst.), Sumatif STS & SAS per mata pelajaran',
       icon: <GraduationCap className="h-5 w-5" />,
       color: 'text-emerald-500',
       activeBg: 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 text-emerald-700 dark:text-emerald-300',

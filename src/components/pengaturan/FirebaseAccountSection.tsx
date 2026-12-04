@@ -74,7 +74,7 @@ export const FirebaseAccountSection: React.FC<FirebaseAccountSectionProps> = ({ 
 
   const handleManualSync = async () => {
     setIsActionRunning(true);
-    await syncNowToFirebase(false, true);
+    await syncNowToFirebase(false, false);
     setIsActionRunning(false);
   };
 
@@ -449,12 +449,12 @@ export const FirebaseAccountSection: React.FC<FirebaseAccountSectionProps> = ({ 
 
           <button
             type="button"
-            disabled={isActionRunning || firebaseStatus === 'syncing'}
+            disabled={isActionRunning || firebaseStatus === 'syncing' || firebaseStatus === 'quota_exceeded'}
             onClick={handleManualSync}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-60"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
             <CloudUpload className="h-3.5 w-3.5" />
-            <span>Sinkronkan Sekarang</span>
+            <span>{firebaseStatus === 'quota_exceeded' ? 'Sinkronisasi Dijeda (Kuota Penuh)' : 'Sinkronkan Sekarang'}</span>
           </button>
 
           <button

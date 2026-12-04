@@ -81,7 +81,31 @@ function sanitizeForFirestore<T>(value: T): T {
 }
 
 const QUOTA_PAUSE_KEY = 'admin_kelas_sd_v1_firebase_quota_paused_until';
-const QUOTA_COOLDOWN_MS = 60 * 60 * 1000; // 60 minutes cooldown on auto-writes after quota exhaustion
+let quotaPausedUntilMemory = 0;
+
+function getNextQuotaResetTimestamp(): number {
+  try {
+    const now = new Date();
+    const ptParts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    }).formatToParts(now);
+
+    const getPart = (type: string) => Number(ptParts.find(p => p.type === type)?.value || '0');
+    const ptHour = getPart('hour') % 24;
+    const ptMinute = getPart('minute');
+    const ptSecond = getPart('second');
+
+    const secondsSincePtMidnight = ptHour * 3600 + ptMinute * 60 + ptSecond;
+    const secondsUntilPtMidnight = Math.max(60 * 60, 24 * 3600 - secondsSincePtMidnight + 120);
+    return Date.now() + secondsUntilPtMidnight * 1000;
+  } catch {
+    return Date.now() + 12 * 60 * 60 * 1000;
+  }
+}
 
 export function isQuotaExceededError(error: unknown): boolean {
   const raw = error instanceof Error ? error.message : String(error || '');
@@ -96,6 +120,9 @@ export function isQuotaExceededError(error: unknown): boolean {
 }
 
 export function isFirestoreQuotaPaused(): boolean {
+  if (quotaPausedUntilMemory > Date.now()) {
+    return true;
+  }
   try {
     if (typeof window === 'undefined') return false;
     const raw = localStorage.getItem(QUOTA_PAUSE_KEY);
@@ -103,8 +130,10 @@ export function isFirestoreQuotaPaused(): boolean {
     const until = Number(raw);
     if (!Number.isFinite(until) || Date.now() >= until) {
       localStorage.removeItem(QUOTA_PAUSE_KEY);
+      quotaPausedUntilMemory = 0;
       return false;
     }
+    quotaPausedUntilMemory = until;
     return true;
   } catch {
     return false;
@@ -112,14 +141,17 @@ export function isFirestoreQuotaPaused(): boolean {
 }
 
 export function markFirestoreQuotaPaused(): void {
+  const until = getNextQuotaResetTimestamp();
+  quotaPausedUntilMemory = until;
   try {
     if (typeof window !== 'undefined') {
-      localStorage.setItem(QUOTA_PAUSE_KEY, String(Date.now() + QUOTA_COOLDOWN_MS));
+      localStorage.setItem(QUOTA_PAUSE_KEY, String(until));
     }
   } catch {}
 }
 
 export function clearFirestoreQuotaPause(): void {
+  quotaPausedUntilMemory = 0;
   try {
     if (typeof window !== 'undefined') {
       localStorage.removeItem(QUOTA_PAUSE_KEY);
@@ -324,6 +356,10 @@ export async function createCloudBackup(
   const backupId = `bkp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const path = `${COLLECTIONS.CLOUD_BACKUPS}/${backupId}`;
 
+  if (isFirestoreQuotaPaused()) {
+    throw new Error('FIREBASE_QUOTA_PAUSED: Kuota penulisan harian Firestore sedang penuh hingga reset besok.');
+  }
+
   try {
     const jsonString = JSON.stringify(payload);
     const totalSizeBytes = new Blob([jsonString]).size;
@@ -369,6 +405,9 @@ export async function createCloudBackup(
     await batch.commit();
     return metadata;
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      markFirestoreQuotaPaused();
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -483,9 +522,12 @@ export interface WorkspaceManifest {
 const WORKSPACE_CHUNK_SIZE = 350000;
 let cachedYearChunkCounts: Record<string, number> = {};
 let cachedGlobalChunkCount = 0;
+let cachedGlobalChunks: string[] = [];
+const cachedYearChunksMap: Record<string, string[]> = {};
 let lastSyncedGlobalJson: string | null = null;
 const lastSyncedYearJsonMap: Record<string, string> = {};
 let lastKnownManifest: WorkspaceManifest | null = null;
+let inFlightWorkspaceSave: Promise<WorkspaceManifest> | null = null;
 
 function splitJsonIntoChunks(jsonString: string): string[] {
   const chunks: string[] = [];
@@ -506,100 +548,128 @@ export async function saveWorkspaceToFirestore(
 ): Promise<WorkspaceManifest> {
   const path = `${COLLECTIONS.WORKSPACE}/manifest`;
 
-  if (options.force) {
-    clearFirestoreQuotaPause();
-  } else if (isFirestoreQuotaPaused()) {
-    throw new Error('FIREBASE_QUOTA_PAUSED: Quota limit exceeded cooldown active.');
+  // Never attempt further writes while daily quota pause is active (prevents SDK backoff & repeated quota errors)
+  if (isFirestoreQuotaPaused()) {
+    throw new Error('FIREBASE_QUOTA_PAUSED: Kuota harian Firestore sedang penuh hingga reset harian berikutnya.');
   }
 
-  try {
-    const yk = normalizeYearKey(yearState.academicYear);
-    const globalJson = JSON.stringify(sanitizeForFirestore(globalState));
-    const yearJson = JSON.stringify(sanitizeForFirestore(yearState));
-
-    const globalChanged = options.force || globalJson !== lastSyncedGlobalJson;
-    const yearChanged = options.force || yearJson !== lastSyncedYearJsonMap[yk];
-    const activeYearChanged = !lastKnownManifest || lastKnownManifest.activeYear !== yearState.academicYear;
-
-    if (!globalChanged && !yearChanged && !activeYearChanged && lastKnownManifest) {
-      return lastKnownManifest;
-    }
-
-    const globalChunks = splitJsonIntoChunks(globalJson);
-    const yearChunks = splitJsonIntoChunks(yearJson);
-
-    if (globalChunks.length >= 100 || yearChunks.length >= 100) {
-      throw new Error('Ukuran data melebihi kapasitas maksimal sinkronisasi.');
-    }
-
-    const nextYearCounts: Record<string, number> = {
-      ...cachedYearChunkCounts,
-      [yk]: yearChunks.length
-    };
-
-    const manifest: WorkspaceManifest = {
-      kind: 'manifest',
-      updatedAt: new Date().toISOString(),
-      clientId: TAB_CLIENT_ID,
-      updatedBy: String(options.updatedBy || 'Wali Kelas').slice(0, 150),
-      activeYear: String(yearState.academicYear || '2025/2026').slice(0, 50),
-      globalChunkCount: globalChunks.length,
-      yearChunkCounts: nextYearCounts
-    };
-
-    const batch = writeBatch(db);
-
-    if (globalChanged) {
-      globalChunks.forEach((content, index) => {
-        const ref = doc(db, COLLECTIONS.WORKSPACE, `global_chunk_${index}`);
-        batch.set(ref, {
-          kind: 'chunk',
-          section: 'global',
-          index,
-          content
-        });
-      });
-
-      // Clean up any stale extra global chunks
-      for (let i = globalChunks.length; i < cachedGlobalChunkCount; i++) {
-        batch.delete(doc(db, COLLECTIONS.WORKSPACE, `global_chunk_${i}`));
-      }
-    }
-
-    if (yearChanged) {
-      yearChunks.forEach((content, index) => {
-        const ref = doc(db, COLLECTIONS.WORKSPACE, `year_${yk}_chunk_${index}`);
-        batch.set(ref, {
-          kind: 'chunk',
-          section: `year_${yk}`,
-          index,
-          content
-        });
-      });
-
-      const prevYearCount = cachedYearChunkCounts[yk] || 0;
-      for (let i = yearChunks.length; i < prevYearCount; i++) {
-        batch.delete(doc(db, COLLECTIONS.WORKSPACE, `year_${yk}_chunk_${i}`));
-      }
-    }
-
-    batch.set(doc(db, COLLECTIONS.WORKSPACE, 'manifest'), manifest);
-    await batch.commit();
-
-    cachedGlobalChunkCount = globalChunks.length;
-    cachedYearChunkCounts = nextYearCounts;
-    lastSyncedGlobalJson = globalJson;
-    lastSyncedYearJsonMap[yk] = yearJson;
-    lastKnownManifest = manifest;
-    clearFirestoreQuotaPause();
-
-    return manifest;
-  } catch (error) {
-    if (isQuotaExceededError(error)) {
-      markFirestoreQuotaPaused();
-    }
-    handleFirestoreError(error, OperationType.WRITE, path);
+  // Coalesce concurrent calls to avoid duplicate overlapping batch commits
+  if (inFlightWorkspaceSave) {
+    return inFlightWorkspaceSave;
   }
+
+  const runSave = async (): Promise<WorkspaceManifest> => {
+    try {
+      const yk = normalizeYearKey(yearState.academicYear);
+      const globalJson = JSON.stringify(sanitizeForFirestore(globalState));
+      const yearJson = JSON.stringify(sanitizeForFirestore(yearState));
+
+      const globalChanged = options.force || globalJson !== lastSyncedGlobalJson;
+      const yearChanged = options.force || yearJson !== lastSyncedYearJsonMap[yk];
+      const activeYearChanged = !lastKnownManifest || lastKnownManifest.activeYear !== yearState.academicYear;
+
+      if (!globalChanged && !yearChanged && !activeYearChanged && lastKnownManifest) {
+        return lastKnownManifest;
+      }
+
+      const globalChunks = splitJsonIntoChunks(globalJson);
+      const yearChunks = splitJsonIntoChunks(yearJson);
+
+      if (globalChunks.length >= 100 || yearChunks.length >= 100) {
+        throw new Error('Ukuran data melebihi kapasitas maksimal sinkronisasi.');
+      }
+
+      const nextYearCounts: Record<string, number> = {
+        ...cachedYearChunkCounts,
+        [yk]: yearChunks.length
+      };
+
+      const manifest: WorkspaceManifest = {
+        kind: 'manifest',
+        updatedAt: new Date().toISOString(),
+        clientId: TAB_CLIENT_ID,
+        updatedBy: String(options.updatedBy || 'Wali Kelas').slice(0, 150),
+        activeYear: String(yearState.academicYear || '2025/2026').slice(0, 50),
+        globalChunkCount: globalChunks.length,
+        yearChunkCounts: nextYearCounts
+      };
+
+      const batch = writeBatch(db);
+      let writeOps = 0;
+
+      if (globalChanged) {
+        globalChunks.forEach((content, index) => {
+          if (cachedGlobalChunks[index] !== content) {
+            const ref = doc(db, COLLECTIONS.WORKSPACE, `global_chunk_${index}`);
+            batch.set(ref, {
+              kind: 'chunk',
+              section: 'global',
+              index,
+              content
+            });
+            writeOps++;
+          }
+        });
+
+        for (let i = globalChunks.length; i < cachedGlobalChunkCount; i++) {
+          batch.delete(doc(db, COLLECTIONS.WORKSPACE, `global_chunk_${i}`));
+          writeOps++;
+        }
+      }
+
+      if (yearChanged) {
+        const prevYearChunks = cachedYearChunksMap[yk] || [];
+        yearChunks.forEach((content, index) => {
+          if (prevYearChunks[index] !== content) {
+            const ref = doc(db, COLLECTIONS.WORKSPACE, `year_${yk}_chunk_${index}`);
+            batch.set(ref, {
+              kind: 'chunk',
+              section: `year_${yk}`,
+              index,
+              content
+            });
+            writeOps++;
+          }
+        });
+
+        const prevYearCount = cachedYearChunkCounts[yk] || 0;
+        for (let i = yearChunks.length; i < prevYearCount; i++) {
+          batch.delete(doc(db, COLLECTIONS.WORKSPACE, `year_${yk}_chunk_${i}`));
+          writeOps++;
+        }
+      }
+
+      if (writeOps === 0 && !activeYearChanged && lastKnownManifest) {
+        lastSyncedGlobalJson = globalJson;
+        lastSyncedYearJsonMap[yk] = yearJson;
+        return lastKnownManifest;
+      }
+
+      batch.set(doc(db, COLLECTIONS.WORKSPACE, 'manifest'), manifest);
+      await batch.commit();
+
+      cachedGlobalChunkCount = globalChunks.length;
+      cachedGlobalChunks = globalChunks;
+      cachedYearChunkCounts = nextYearCounts;
+      cachedYearChunksMap[yk] = yearChunks;
+      lastSyncedGlobalJson = globalJson;
+      lastSyncedYearJsonMap[yk] = yearJson;
+      lastKnownManifest = manifest;
+
+      return manifest;
+    } catch (error) {
+      if (isQuotaExceededError(error)) {
+        markFirestoreQuotaPaused();
+      }
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  };
+
+  inFlightWorkspaceSave = runSave().finally(() => {
+    inFlightWorkspaceSave = null;
+  });
+
+  return inFlightWorkspaceSave;
 }
 
 export async function loadYearStateFromFirestore(
@@ -629,8 +699,11 @@ export async function loadYearStateFromFirestore(
       const d = snap.data() as { content?: string };
       parts.push(d.content || '');
     }
-    const parsed = JSON.parse(parts.join('')) as WorkspaceYearState;
-    lastSyncedYearJsonMap[yk] = JSON.stringify(sanitizeForFirestore(parsed));
+    const joined = parts.join('');
+    const parsed = JSON.parse(joined) as WorkspaceYearState;
+    const sanitizedJson = JSON.stringify(sanitizeForFirestore(parsed));
+    lastSyncedYearJsonMap[yk] = sanitizedJson;
+    cachedYearChunksMap[yk] = splitJsonIntoChunks(sanitizedJson);
     return parsed;
   } catch (error) {
     if (isQuotaExceededError(error)) {
@@ -669,7 +742,9 @@ export async function loadWorkspaceFromFirestore(requestedYear?: string): Promis
       globalParts.push(d.content || '');
     }
     const globalState = JSON.parse(globalParts.join('')) as WorkspaceGlobalState;
-    lastSyncedGlobalJson = JSON.stringify(sanitizeForFirestore(globalState));
+    const sanitizedGlobalJson = JSON.stringify(sanitizeForFirestore(globalState));
+    lastSyncedGlobalJson = sanitizedGlobalJson;
+    cachedGlobalChunks = splitJsonIntoChunks(sanitizedGlobalJson);
 
     const targetYear = requestedYear || manifest.activeYear || globalState.activeAcademicYear || '2025/2026';
     const yearState = await loadYearStateFromFirestore(targetYear, manifest);

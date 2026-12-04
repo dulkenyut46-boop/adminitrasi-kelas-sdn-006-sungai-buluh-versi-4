@@ -1517,18 +1517,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } finally {
       setTimeout(() => {
         isHydratingFromFirestoreRef.current = false;
-      }, 350);
+      }, 800);
     }
   }, []);
 
   const syncNowToFirebase = useCallback(async (silent = true, force = false): Promise<boolean> => {
-    if (!force && isFirestoreQuotaPaused()) {
+    if (isFirestoreQuotaPaused()) {
       setFirebaseStatus('quota_exceeded');
       if (!silent) {
         addToast(
           'warning',
           'Kuota Harian Cloud Penuh',
-          'Batas penulisan harian gratis Firestore telah tercapai. Data tetap aman tersimpan di perangkat dan akan disinkronkan setelah kuota direset.'
+          'Batas penulisan harian gratis Firestore telah tercapai dan akan direset keesokan harinya. Data tetap aman tersimpan di perangkat.'
         );
       }
       return false;
@@ -1585,11 +1585,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         applyRemoteWorkspaceState(remote.globalState, remote.yearState, {
           updatedAt: remote.manifest.updatedAt
         });
-        setFirebaseStatus('synced');
+        setFirebaseStatus(isFirestoreQuotaPaused() ? 'quota_exceeded' : 'synced');
         addToast('success', 'Database Firebase Dimuat', 'Data terbaru berhasil dimuat dari Firebase Cloud Database.');
         return true;
       }
-      setFirebaseStatus('synced');
+      setFirebaseStatus(isFirestoreQuotaPaused() ? 'quota_exceeded' : 'synced');
       addToast('info', 'Database Cloud Kosong', 'Belum ada data tersimpan di Firebase untuk dimuat.');
       return false;
     } catch (err) {
@@ -1756,7 +1756,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (!isHydratingFromFirestoreRef.current && !isFirestoreQuotaPaused()) {
         syncNowToFirebase(true);
       }
-    }, 5000);
+    }, 30000);
 
     return () => clearTimeout(timer);
   }, [
@@ -1827,14 +1827,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
       setLastSavedAt(formatted);
 
-      // Sync to Firebase Cloud Database immediately
-      syncNowToFirebase(true);
-
-      addToast(
-        'success',
-        'Data Berhasil Disimpan',
-        'Seluruh data kelas telah disimpan ke perangkat & disinkronkan ke Firebase Database.'
-      );
+      // Sync to Firebase Cloud Database immediately only when daily write quota is not exhausted
+      if (isFirestoreQuotaPaused()) {
+        setFirebaseStatus('quota_exceeded');
+        addToast(
+          'warning',
+          'Tersimpan di Perangkat (Kuota Cloud Penuh)',
+          'Data tersimpan aman di perangkat. Sinkronisasi ke Firebase dijeda sementara hingga kuota penulisan harian direset besok.'
+        );
+      } else {
+        syncNowToFirebase(true);
+        addToast(
+          'success',
+          'Data Berhasil Disimpan',
+          'Seluruh data kelas telah disimpan ke perangkat & disinkronkan ke Firebase Database.'
+        );
+      }
 
       return { success: true, timestamp: formatted };
     } catch (err) {
@@ -3647,7 +3655,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       activeSubjectTPs.forEach((tp, idx) => {
         const tpNum = extractTPOrderNumber(tp.kode);
         const expectedType = `Formatif_TP${idx + 1}`;
-        const codeType = Number.isInteger(tpNum) && tpNum >= 1 && tpNum <= 20 ? `Formatif_TP${tpNum}` : '';
+        const codeType = Number.isInteger(tpNum) && tpNum >= 1 ? `Formatif_TP${tpNum}` : '';
         const found =
           formatifs.find(g => g.jenis === expectedType) ||
           formatifs.find(g => g.jenis === `Formatif_${tp.id}` || g.jenis === tp.kode) ||

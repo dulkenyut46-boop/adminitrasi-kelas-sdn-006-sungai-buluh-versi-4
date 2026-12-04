@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
-import { Student, Subject, GradeRecord, normalizeSemester } from '../../types';
+import { Student, Subject, GradeRecord, normalizeSemester, isTPForSemester } from '../../types';
 import { ModalDetailNilaiSiswa } from '../raport/ModalDetailNilaiSiswa';
 import {
   BrainCircuit,
@@ -62,15 +62,32 @@ export const KMPMAssessmentProgressSummary: React.FC = () => {
   const totalStudents = safeStudents.length;
   const totalSubjects = safeSubjects.length;
 
-  // Formatif assessment types (usually TP1, TP2, TP3, TP4)
-  const formatifTypes = ['Formatif_TP1', 'Formatif_TP2', 'Formatif_TP3', 'Formatif_TP4'];
-  const expectedAssessmentsPerSubject = formatifTypes.length + 2; // Formatif TPs + STS + SAS = 6
-  const totalExpectedPerStudent = totalSubjects * expectedAssessmentsPerSubject;
+  const activeSem = normalizeSemester(schoolInfo.semester);
+  const expectedTPCountBySubject = useMemo(() => {
+    const map: Record<string, number> = {};
+    safeSubjects.forEach(sub => {
+      const activeSubTPs = safeTPs.filter(
+        tp =>
+          tp.mapelId === sub.id &&
+          isTPForSemester(tp, activeSem) &&
+          (!tp.agama || tp.agama === 'Semua' || tp.agama === 'Islam')
+      );
+      map[sub.id] = activeSubTPs.length > 0 ? activeSubTPs.length : 4;
+    });
+    return map;
+  }, [safeSubjects, safeTPs, activeSem]);
+
+  const totalExpectedFormatifPerStudent = useMemo(
+    () => safeSubjects.reduce((sum, sub) => sum + (expectedTPCountBySubject[sub.id] || 4), 0),
+    [safeSubjects, expectedTPCountBySubject]
+  );
+  const totalExpectedPerStudent = totalExpectedFormatifPerStudent + totalSubjects * 2;
   const totalExpectedClassAssessments = totalStudents * totalExpectedPerStudent;
+  const avgExpectedFormatifPerSubject =
+    totalSubjects > 0 ? totalExpectedFormatifPerStudent / totalSubjects : 4;
 
   // Student-by-student compiled progress
   const studentMetrics = useMemo(() => {
-    const activeSem = normalizeSemester(schoolInfo.semester);
     return safeStudents.map((student, idx) => {
       const studentGrades = safeGrades.filter(
         g => g.siswaId === student.id && normalizeSemester(g.semester) === activeSem
@@ -97,8 +114,9 @@ export const KMPMAssessmentProgressSummary: React.FC = () => {
           finalScore = Math.round((formatifAvg * 0.4) + (sts * 0.3) + (sas * 0.3));
         }
 
+        const expectedForSub = (expectedTPCountBySubject[sub.id] || 4) + 2;
         const isTuntas = finalScore >= (sub.kktp || 75);
-        const isComplete = subGrades.length >= expectedAssessmentsPerSubject;
+        const isComplete = subGrades.length >= expectedForSub;
 
         return {
           subjectId: sub.id,
@@ -175,7 +193,7 @@ export const KMPMAssessmentProgressSummary: React.FC = () => {
         isAllTuntas: tuntasSubjectsCount === totalSubjects && totalSubjects > 0
       };
     });
-  }, [safeStudents, safeSubjects, safeGrades, totalExpectedPerStudent, totalSubjects, expectedAssessmentsPerSubject]);
+  }, [safeStudents, safeSubjects, safeGrades, totalExpectedPerStudent, totalSubjects, expectedTPCountBySubject, activeSem]);
 
   // Aggregate Class KPIs
   const classAggregate = useMemo(() => {
@@ -202,7 +220,7 @@ export const KMPMAssessmentProgressSummary: React.FC = () => {
 
     // Stage level calculations
     const formatifGrades = safeGrades.filter(g => g.jenis.startsWith('Formatif_'));
-    const totalExpectedFormatif = totalStudents * totalSubjects * formatifTypes.length;
+    const totalExpectedFormatif = totalStudents * totalExpectedFormatifPerStudent;
     const formatifProgress = totalExpectedFormatif > 0 
       ? Math.min(100, Math.round((formatifGrades.length / totalExpectedFormatif) * 100))
       : 100;
@@ -248,13 +266,14 @@ export const KMPMAssessmentProgressSummary: React.FC = () => {
       sasProgress,
       sasAvg
     };
-  }, [safeGrades, totalExpectedClassAssessments, studentMetrics, totalStudents, totalSubjects, formatifTypes.length]);
+  }, [safeGrades, totalExpectedClassAssessments, studentMetrics, totalStudents, totalSubjects, totalExpectedFormatifPerStudent]);
 
   // Subject Metrics
   const subjectMetrics = useMemo(() => {
     return safeSubjects.map(sub => {
       const subGrades = safeGrades.filter(g => g.mapelId === sub.id);
-      const expectedTotal = totalStudents * expectedAssessmentsPerSubject;
+      const expectedPerStudentForSub = (expectedTPCountBySubject[sub.id] || Math.round(avgExpectedFormatifPerSubject)) + 2;
+      const expectedTotal = totalStudents * expectedPerStudentForSub;
       const progressPercent = expectedTotal > 0 
         ? Math.min(100, Math.round((subGrades.length / expectedTotal) * 100))
         : 100;
@@ -310,7 +329,7 @@ export const KMPMAssessmentProgressSummary: React.FC = () => {
         interventionList: needInterventionStudents
       };
     });
-  }, [safeSubjects, safeGrades, totalStudents, expectedAssessmentsPerSubject, safeStudents]);
+  }, [safeSubjects, safeGrades, totalStudents, expectedTPCountBySubject, avgExpectedFormatifPerSubject, safeStudents]);
 
   // Filtered and Sorted Students
   const filteredStudents = useMemo(() => {
@@ -518,7 +537,7 @@ export const KMPMAssessmentProgressSummary: React.FC = () => {
               </span>
               <div>
                 <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-                  Asesmen Formatif (TP 1 - 4)
+                  Asesmen Formatif (Seluruh TP Aktif)
                 </h3>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400">
                   Refleksi & proses pembelajaran mendalam

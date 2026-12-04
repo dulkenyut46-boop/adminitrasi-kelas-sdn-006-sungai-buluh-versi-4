@@ -8,7 +8,8 @@ import {
   AgamaType,
   isTPForSemester,
   normalizeSemester,
-  sortTPList
+  sortTPList,
+  extractTPOrderNumber
 } from '../../types';
 import { Modal } from '../common/Modal';
 import { KurikulumFaseSelectorModal } from '../common/KurikulumFaseSelectorModal';
@@ -282,16 +283,45 @@ export const MataPelajaranDanTPSection: React.FC = () => {
     setIsSubjectModalOpen(false);
   };
 
+  // Compute next sequential TP number within (mapel, semester, agama)
+  const computeNextTPNumber = (
+    mapelId: string,
+    semester: '1 (Ganjil)' | '2 (Genap)' | 'Semua',
+    agama?: AgamaType | 'Semua',
+    extraOffset = 0
+  ) => {
+    const targetMapel = subjects.find(s => s.id === mapelId);
+    const isAgm = isAgamaSubject(targetMapel);
+    const matching = tujuanPembelajaranList.filter(tp => {
+      if (tp.mapelId !== mapelId) return false;
+      if (semester !== 'Semua' && !isTPForSemester(tp, semester)) return false;
+      if (isAgm && agama && agama !== 'Semua') {
+        if (tp.agama && tp.agama !== 'Semua' && tp.agama !== agama) return false;
+        if (!tp.agama && agama !== 'Islam') return false;
+      }
+      return true;
+    });
+    const maxNum = matching.reduce((max, tp, idx) => {
+      const parsed = extractTPOrderNumber(tp.kode);
+      const candidate = Number.isFinite(parsed) ? Math.floor(parsed) : idx + 1;
+      return candidate > max ? candidate : max;
+    }, 0);
+    return maxNum + 1 + extraOffset;
+  };
+
   // Open Add TP Modal
   const handleOpenAddTP = (targetMapelId?: string) => {
     const mapelIdToUse = targetMapelId || selectedSubjectId;
     const targetMapel = subjects.find(s => s.id === mapelIdToUse);
     const defaultSem =
       filterSemester !== 'Semua' ? filterSemester : normalizeSemester(schoolInfo?.semester);
-    const existingInSemCount = tujuanPembelajaranList.filter(
-      tp => tp.mapelId === mapelIdToUse && isTPForSemester(tp, defaultSem)
-    ).length;
-    const nextKode = `TP ${existingInSemCount + 1}`;
+    const defaultAgama = isAgamaSubject(targetMapel)
+      ? filterAgama !== 'Semua'
+        ? filterAgama
+        : 'Islam'
+      : undefined;
+    const nextNum = computeNextTPNumber(mapelIdToUse, defaultSem, defaultAgama);
+    const nextKode = `TP ${nextNum}`;
 
     setTPModalMode('add');
     setEditingTPId(null);
@@ -305,7 +335,7 @@ export const MataPelajaranDanTPSection: React.FC = () => {
       kktp: targetMapel?.kktp || 75,
       ringkasanRaporTuntas: '',
       ringkasanRaporPerluBimbingan: '',
-      agama: isAgamaSubject(targetMapel) ? (filterAgama !== 'Semua' ? filterAgama : 'Islam') : undefined
+      agama: defaultAgama
     });
     setIsTPModalOpen(true);
   };
@@ -361,10 +391,10 @@ export const MataPelajaranDanTPSection: React.FC = () => {
 
   // Duplicate TP
   const handleDuplicateTP = (tp: TujuanPembelajaran) => {
-    const existingCount = tujuanPembelajaranList.filter(t => t.mapelId === tp.mapelId).length;
+    const nextNum = computeNextTPNumber(tp.mapelId, tp.semester, tp.agama);
     addTP({
       mapelId: tp.mapelId,
-      kode: `TP ${existingCount + 1}`,
+      kode: `TP ${nextNum}`,
       lingkupMateri: `${tp.lingkupMateri} (Salinan)`,
       deskripsi: tp.deskripsi,
       semester: tp.semester,
@@ -376,9 +406,8 @@ export const MataPelajaranDanTPSection: React.FC = () => {
     });
   };
 
-  // Save TP
-  const handleSaveTP = (e: React.FormEvent) => {
-    e.preventDefault();
+  // Save TP (supports saving and immediately adding next TP without limit)
+  const submitTPForm = (keepOpen: boolean) => {
     if (!tpFormData.lingkupMateri.trim() || !tpFormData.deskripsi.trim()) {
       addToast('error', 'Validasi Gagal', 'Lingkup Materi/Bab dan Rumusan Tujuan Pembelajaran (TP) wajib diisi.');
       return;
@@ -405,6 +434,29 @@ export const MataPelajaranDanTPSection: React.FC = () => {
         ringkasanRaporPerluBimbingan: perluBimbinganSummary,
         agama: tpFormData.agama
       });
+
+      if (keepOpen) {
+        const currentParsed = extractTPOrderNumber(tpFormData.kode);
+        const computed = computeNextTPNumber(
+          tpFormData.mapelId,
+          tpFormData.semester,
+          tpFormData.agama,
+          1
+        );
+        const nextNum = Math.max(
+          computed,
+          Number.isFinite(currentParsed) ? Math.floor(currentParsed) + 1 : 1
+        );
+        setTpFormData(prev => ({
+          ...prev,
+          kode: `TP ${nextNum}`,
+          lingkupMateri: '',
+          deskripsi: '',
+          ringkasanRaporTuntas: '',
+          ringkasanRaporPerluBimbingan: ''
+        }));
+        return;
+      }
     } else if (editingTPId) {
       updateTP(editingTPId, {
         mapelId: tpFormData.mapelId,
@@ -421,6 +473,11 @@ export const MataPelajaranDanTPSection: React.FC = () => {
     }
 
     setIsTPModalOpen(false);
+  };
+
+  const handleSaveTP = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitTPForm(false);
   };
 
   // Template TP Download & Upload Helpers
@@ -1452,17 +1509,27 @@ export const MataPelajaranDanTPSection: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
             <button
               type="button"
               onClick={() => setIsTPModalOpen(false)}
-              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
             >
               Batal
             </button>
+            {tpModalMode === 'add' && (
+              <button
+                type="button"
+                onClick={() => submitTPForm(true)}
+                className="flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Simpan &amp; Tambah TP Lagi</span>
+              </button>
+            )}
             <button
               type="submit"
-              className="rounded-xl bg-blue-600 px-5 py-2 text-xs font-bold text-white shadow-md hover:bg-blue-700 transition-all"
+              className="rounded-xl bg-blue-600 px-5 py-2 text-xs font-bold text-white shadow-md hover:bg-blue-700 transition-all cursor-pointer"
             >
               {tpModalMode === 'add' ? 'Simpan Tujuan Pembelajaran' : 'Simpan Perubahan TP'}
             </button>
