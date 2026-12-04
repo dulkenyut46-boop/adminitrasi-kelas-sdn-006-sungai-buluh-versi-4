@@ -11,7 +11,6 @@ import {
   COLOR_THEME_OPTIONS,
   getColorTheme,
   getFrameStyleOption,
-  FrameStyleThumbnail,
   PiagamFrameDecorator,
   PiagamSealDecorator
 } from './PiagamFrameDecorations';
@@ -1139,9 +1138,9 @@ export const PiagamPenghargaanTab: React.FC<PiagamPenghargaanTabProps> = ({
             </div>
           </div>
 
-          {/* Grid 9 Model Bingkai Eksklusif dengan Visual Thumbnail */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {displayedFrameOptions.map(frame => {
+          {/* Tampilan List / Tulisan 9 Model Bingkai Eksklusif */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+            {displayedFrameOptions.map((frame, index) => {
               const isSelected = borderStyle === frame.id;
               return (
                 <button
@@ -1153,45 +1152,53 @@ export const PiagamPenghargaanTab: React.FC<PiagamPenghargaanTabProps> = ({
                       setColorTheme(frame.recommendedColor);
                     }
                   }}
-                  className={`p-3 rounded-2xl border text-left transition-all relative overflow-hidden flex flex-col justify-between group cursor-pointer ${
+                  className={`w-full px-3.5 py-2.5 text-left transition-colors flex items-center justify-between gap-3 group cursor-pointer ${
                     isSelected
-                      ? 'border-amber-600 bg-amber-50/90 dark:bg-amber-950/50 shadow-md ring-2 ring-amber-500/40 scale-[1.01]'
-                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/80 hover:border-amber-400 hover:shadow-xs hover:bg-slate-50 dark:hover:bg-slate-800'
+                      ? 'bg-amber-50/90 dark:bg-amber-950/40'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/70'
                   }`}
                 >
-                  {/* Thumbnail Miniatur Preview Bingkai */}
-                  <div className="mb-2.5 overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-900">
-                    <FrameStyleThumbnail
-                      style={frame.id}
-                      colorTheme={colorTheme}
-                      isSelected={isSelected}
-                      className="w-full h-24"
-                    />
+                  <div className="flex items-start gap-3 min-w-0">
+                    <span
+                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px] font-black transition-colors ${
+                        isSelected
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 group-hover:bg-amber-100 group-hover:text-amber-800'
+                      }`}
+                    >
+                      {isSelected ? <Check className="h-3.5 w-3.5" /> : index + 1}
+                    </span>
+
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`text-xs font-bold leading-snug ${
+                            isSelected
+                              ? 'text-amber-950 dark:text-amber-200'
+                              : 'text-slate-900 dark:text-white group-hover:text-amber-700 dark:group-hover:text-amber-300'
+                          }`}
+                        >
+                          {frame.name}
+                        </span>
+                        <span className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-900/50 px-1.5 py-0.5 rounded">
+                          {frame.category}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                        {frame.tagline}
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/60 px-2 py-0.5 rounded-md">
-                      {frame.category}
-                    </span>
-                    {isSelected ? (
-                      <span className="flex items-center gap-1 text-[11px] font-black text-amber-700 dark:text-amber-300 bg-amber-200/80 dark:bg-amber-900/80 px-2 py-0.5 rounded-md">
-                        <Check className="h-3.5 w-3.5 text-amber-600" />
-                        Aktif
-                      </span>
-                    ) : (
-                      <span className="text-[10.5px] font-bold text-slate-400 group-hover:text-amber-600 transition-colors">
-                        Pilih Bingkai →
-                      </span>
-                    )}
-                  </div>
-                  <div>
-                    <h4 className="text-xs font-black text-slate-900 dark:text-white leading-tight group-hover:text-amber-700 dark:group-hover:text-amber-300 transition-colors">
-                      {frame.name}
-                    </h4>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 line-clamp-2 leading-relaxed">
-                      {frame.tagline}
-                    </p>
-                  </div>
+                  <span
+                    className={`shrink-0 text-[11px] font-bold px-2.5 py-1 rounded-lg transition-colors ${
+                      isSelected
+                        ? 'bg-amber-600 text-white'
+                        : 'text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 group-hover:bg-amber-100 group-hover:text-amber-800'
+                    }`}
+                  >
+                    {isSelected ? 'Aktif' : 'Pilih'}
+                  </span>
                 </button>
               );
             })}
@@ -2371,73 +2378,60 @@ const ModalPemilihGayaBingkai: React.FC<ModalPemilihGayaBingkaiProps> = ({
           ))}
         </div>
 
-        {/* Content Grid */}
-        <div className="flex-1 overflow-y-auto p-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredOptions.map(frame => {
+        {/* Content List */}
+        <div className="flex-1 overflow-y-auto p-5">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+            {filteredOptions.map((frame, index) => {
               const isSelected = currentStyle === frame.id;
               return (
                 <div
                   key={frame.id}
                   onClick={() => onSelectStyle(frame.id, frame.recommendedColor)}
-                  className={`p-3.5 rounded-2xl border-2 text-left transition-all relative overflow-hidden flex flex-col justify-between cursor-pointer group ${
+                  className={`px-4 py-3 text-left transition-colors flex items-center justify-between gap-4 cursor-pointer group ${
                     isSelected
-                      ? 'border-amber-600 bg-amber-50/90 dark:bg-amber-950/50 shadow-md ring-2 ring-amber-500/40'
-                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/80 hover:border-amber-400 hover:shadow-xs'
+                      ? 'bg-amber-50/90 dark:bg-amber-950/40'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/70'
                   }`}
                 >
-                  {/* Thumbnail Miniatur Preview */}
-                  <div className="mb-3 overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-900 group-hover:scale-[1.02] transition-transform">
-                    <FrameStyleThumbnail
-                      style={frame.id}
-                      colorTheme={currentColorTheme}
-                      isSelected={isSelected}
-                      className="w-full h-28"
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/60 px-2.5 py-0.5 rounded-md">
-                      {frame.category}
-                    </span>
-                    {isSelected ? (
-                      <span className="flex items-center gap-1 text-[11px] font-black text-amber-700 dark:text-amber-300 bg-amber-200/80 dark:bg-amber-900/80 px-2 py-0.5 rounded-md">
-                        <Check className="h-3.5 w-3.5 text-amber-600" />
-                        Terpilih
-                      </span>
-                    ) : (
-                      <span className="text-[11px] font-bold text-amber-600 opacity-0 group-hover:opacity-100 transition-opacity">
-                        Klik untuk Memilih
-                      </span>
-                    )}
-                  </div>
-
-                  <div>
-                    <h3 className="text-xs font-black text-slate-900 dark:text-white leading-tight group-hover:text-amber-700 dark:group-hover:text-amber-400">
-                      {frame.name}
-                    </h3>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                      {frame.tagline}
-                    </p>
-                  </div>
-
-                  <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-700/60 flex items-center justify-between text-[10.5px]">
-                    <span className="text-slate-400">Format: Landscape</span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectStyle(frame.id, frame.recommendedColor);
-                      }}
-                      className={`px-2.5 py-1 rounded-lg font-extrabold transition-colors cursor-pointer ${
+                  <div className="flex items-start gap-3 min-w-0">
+                    <span
+                      className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-xs font-black ${
                         isSelected
                           ? 'bg-amber-600 text-white'
-                          : 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-amber-100 hover:text-amber-900'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 group-hover:bg-amber-100 group-hover:text-amber-800'
                       }`}
                     >
-                      {isSelected ? 'Gaya Aktif' : 'Terapkan'}
-                    </button>
+                      {isSelected ? <Check className="h-3.5 w-3.5" /> : index + 1}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-xs font-black text-slate-900 dark:text-white leading-tight group-hover:text-amber-700 dark:group-hover:text-amber-400">
+                          {frame.name}
+                        </h3>
+                        <span className="text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/60 px-2 py-0.5 rounded">
+                          {frame.category}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+                        {frame.tagline}
+                      </p>
+                    </div>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectStyle(frame.id, frame.recommendedColor);
+                    }}
+                    className={`shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-amber-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-amber-100 hover:text-amber-900'
+                    }`}
+                  >
+                    {isSelected ? 'Gaya Aktif' : 'Terapkan'}
+                  </button>
                 </div>
               );
             })}
