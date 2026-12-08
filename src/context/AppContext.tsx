@@ -417,6 +417,17 @@ interface AppContextType {
   // Quick Action Modal helpers
   selectedStudentForModal: Student | null;
   setSelectedStudentForModal: (student: Student | null) => void;
+
+  // Global Undo & Redo
+  undo: () => void;
+  redo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  undoLabel: string | null;
+  redoLabel: string | null;
+  clearUndoHistory: () => void;
 }
 
 export interface AcademicYearOptions extends Partial<SchoolInfo> {
@@ -1268,6 +1279,434 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     jurnalKokurikulerList,
     artefakKokurikulerList
   ]);
+
+  // ============================================================================
+  // GLOBAL UNDO & REDO ENGINE (All Modules, Structural Sharing, Per-Year Stack)
+  // ============================================================================
+  type UndoableSliceKey =
+    | 'availableUsers'
+    | 'rolePermissions'
+    | 'schoolInfo'
+    | 'students'
+    | 'teachers'
+    | 'subjects'
+    | 'tujuanPembelajaranList'
+    | 'grades'
+    | 'studentReports'
+    | 'attendanceRecords'
+    | 'journals'
+    | 'modulAjarList'
+    | 'schedule'
+    | 'transactions'
+    | 'weeklyDues'
+    | 'inventory'
+    | 'counseling'
+    | 'cleaningDuties'
+    | 'events'
+    | 'extracurriculars'
+    | 'projekKokurikulerList'
+    | 'dplAssessmentList'
+    | 'jurnalKokurikulerList'
+    | 'artefakKokurikulerList';
+
+  interface UndoableSnapshot {
+    academicYear: string;
+    availableUsers: UserProfile[];
+    rolePermissions: RolePermissions;
+    schoolInfo: SchoolInfo;
+    students: Student[];
+    teachers: Teacher[];
+    subjects: Subject[];
+    tujuanPembelajaranList: TujuanPembelajaran[];
+    grades: GradeRecord[];
+    studentReports: Record<string, StudentReportData>;
+    attendanceRecords: AttendanceRecord[];
+    journals: TeachingJournal[];
+    modulAjarList: ModulAjar[];
+    schedule: ScheduleItem[];
+    transactions: CashTransaction[];
+    weeklyDues: StudentWeeklyDues[];
+    inventory: InventoryItem[];
+    counseling: CounselingRecord[];
+    cleaningDuties: CleaningDuty[];
+    events: SchoolEvent[];
+    extracurriculars: any[];
+    projekKokurikulerList: ProjekKokurikuler[];
+    dplAssessmentList: SiswaDPLCapaianRecord[];
+    jurnalKokurikulerList: JurnalAktivitasKokurikuler[];
+    artefakKokurikulerList: ArtefakKaryaKokurikuler[];
+  }
+
+  interface HistoryEntry {
+    snapshot: UndoableSnapshot;
+    label: string;
+    changedKeys: UndoableSliceKey[];
+    timestamp: number;
+  }
+
+  const MAX_HISTORY_STEPS = 35;
+  const COALESCE_WINDOW_MS = 750;
+
+  const SLICE_LABELS: Record<UndoableSliceKey, string> = {
+    students: 'Data Siswa & Biodata',
+    grades: 'Daftar Nilai & Asesmen',
+    tujuanPembelajaranList: 'Tujuan Pembelajaran (TP)',
+    attendanceRecords: 'Absensi & Kehadiran',
+    schedule: 'Jadwal Pelajaran',
+    cleaningDuties: 'Jadwal Piket Kelas',
+    journals: 'Jurnal Mengajar',
+    studentReports: 'Rapor Siswa',
+    schoolInfo: 'Pengaturan Sekolah & Semester',
+    teachers: 'Data Guru & Tendik',
+    subjects: 'Mata Pelajaran',
+    modulAjarList: 'Perangkat & Modul Ajar',
+    transactions: 'Kas Kelas',
+    weeklyDues: 'Iuran Mingguan',
+    inventory: 'Inventaris Kelas',
+    counseling: 'Bimbingan & Prestasi',
+    events: 'Agenda Sekolah',
+    extracurriculars: 'Ekstrakurikuler',
+    projekKokurikulerList: 'Projek Kokurikuler',
+    dplAssessmentList: 'Asesmen DPL Kokurikuler',
+    jurnalKokurikulerList: 'Jurnal Kokurikuler',
+    artefakKokurikulerList: 'Artefak Kokurikuler',
+    availableUsers: 'Pengguna Sistem',
+    rolePermissions: 'Hak Akses Menu'
+  };
+
+  const UNDOABLE_SLICE_KEYS = Object.keys(SLICE_LABELS) as UndoableSliceKey[];
+
+  const buildUndoableSnapshot = useCallback((): UndoableSnapshot => {
+    const d = latestDataRef.current;
+    return {
+      academicYear: d.schoolInfo?.academicYear || INITIAL_SCHOOL_INFO.academicYear || '2025/2026',
+      availableUsers: d.availableUsers,
+      rolePermissions: d.rolePermissions,
+      schoolInfo: d.schoolInfo,
+      students: d.students,
+      teachers: d.teachers,
+      subjects: d.subjects,
+      tujuanPembelajaranList: d.tujuanPembelajaranList,
+      grades: d.grades,
+      studentReports: d.studentReports,
+      attendanceRecords: d.attendanceRecords,
+      journals: d.journals,
+      modulAjarList: d.modulAjarList,
+      schedule: d.schedule,
+      transactions: d.transactions,
+      weeklyDues: d.weeklyDues,
+      inventory: d.inventory,
+      counseling: d.counseling,
+      cleaningDuties: d.cleaningDuties,
+      events: d.events,
+      extracurriculars: d.extracurriculars,
+      projekKokurikulerList: d.projekKokurikulerList,
+      dplAssessmentList: d.dplAssessmentList,
+      jurnalKokurikulerList: d.jurnalKokurikulerList,
+      artefakKokurikulerList: d.artefakKokurikulerList
+    };
+  }, []);
+
+  const yearHistoryRef = useRef<Map<string, { past: HistoryEntry[]; future: HistoryEntry[] }>>(new Map());
+  const activeSnapshotRef = useRef<UndoableSnapshot | null>(null);
+  const lastMutationMetaRef = useRef<{ timestamp: number; keysSignature: string }>({ timestamp: 0, keysSignature: '' });
+  const isApplyingUndoRedoRef = useRef<boolean>(false);
+  const isSwitchingYearRef = useRef<boolean>(false);
+  const prevAuthRef = useRef<boolean>(isAuthenticated);
+
+  const [undoMeta, setUndoMeta] = useState<{
+    canUndo: boolean;
+    canRedo: boolean;
+    undoCount: number;
+    redoCount: number;
+    undoLabel: string | null;
+    redoLabel: string | null;
+  }>({
+    canUndo: false,
+    canRedo: false,
+    undoCount: 0,
+    redoCount: 0,
+    undoLabel: null,
+    redoLabel: null
+  });
+
+  const getYearHistoryStack = useCallback((year: string) => {
+    let stack = yearHistoryRef.current.get(year);
+    if (!stack) {
+      stack = { past: [], future: [] };
+      yearHistoryRef.current.set(year, stack);
+    }
+    return stack;
+  }, []);
+
+  const syncUndoMetaForYear = useCallback((year: string) => {
+    const stack = getYearHistoryStack(year);
+    const lastPast = stack.past.length > 0 ? stack.past[stack.past.length - 1] : null;
+    const lastFuture = stack.future.length > 0 ? stack.future[stack.future.length - 1] : null;
+    setUndoMeta({
+      canUndo: stack.past.length > 0,
+      canRedo: stack.future.length > 0,
+      undoCount: stack.past.length,
+      redoCount: stack.future.length,
+      undoLabel: lastPast ? lastPast.label : null,
+      redoLabel: lastFuture ? lastFuture.label : null
+    });
+  }, [getYearHistoryStack]);
+
+  const describeChangedSlices = useCallback((changedKeys: UndoableSliceKey[]): string => {
+    if (changedKeys.length === 0) return 'Perubahan Data';
+    if (changedKeys.length === 1) return SLICE_LABELS[changedKeys[0]];
+    if (changedKeys.length === 2) {
+      return `${SLICE_LABELS[changedKeys[0]]} & ${SLICE_LABELS[changedKeys[1]]}`;
+    }
+    if (changedKeys.includes('students') && changedKeys.includes('studentReports') && changedKeys.length <= 4) {
+      return 'Data Siswa & Rapor';
+    }
+    return `Data Administrasi (${changedKeys.length} Modul)`;
+  }, []);
+
+  const applyUndoableSnapshotDiff = useCallback((fromSnap: UndoableSnapshot, toSnap: UndoableSnapshot) => {
+    if (fromSnap.availableUsers !== toSnap.availableUsers) setAvailableUsers(toSnap.availableUsers);
+    if (fromSnap.rolePermissions !== toSnap.rolePermissions) setRolePermissions(toSnap.rolePermissions);
+    if (fromSnap.schoolInfo !== toSnap.schoolInfo) setSchoolInfo(toSnap.schoolInfo);
+    if (fromSnap.students !== toSnap.students) setStudents(toSnap.students);
+    if (fromSnap.teachers !== toSnap.teachers) setTeachers(toSnap.teachers);
+    if (fromSnap.subjects !== toSnap.subjects) setSubjects(toSnap.subjects);
+    if (fromSnap.tujuanPembelajaranList !== toSnap.tujuanPembelajaranList) setTujuanPembelajaranList(toSnap.tujuanPembelajaranList);
+    if (fromSnap.grades !== toSnap.grades) setGrades(toSnap.grades);
+    if (fromSnap.studentReports !== toSnap.studentReports) setStudentReports(toSnap.studentReports);
+    if (fromSnap.attendanceRecords !== toSnap.attendanceRecords) setAttendanceRecords(toSnap.attendanceRecords);
+    if (fromSnap.journals !== toSnap.journals) setJournals(toSnap.journals);
+    if (fromSnap.modulAjarList !== toSnap.modulAjarList) setModulAjarList(toSnap.modulAjarList);
+    if (fromSnap.schedule !== toSnap.schedule) setSchedule(toSnap.schedule);
+    if (fromSnap.transactions !== toSnap.transactions) setTransactions(toSnap.transactions);
+    if (fromSnap.weeklyDues !== toSnap.weeklyDues) setWeeklyDues(toSnap.weeklyDues);
+    if (fromSnap.inventory !== toSnap.inventory) setInventory(toSnap.inventory);
+    if (fromSnap.counseling !== toSnap.counseling) setCounseling(toSnap.counseling);
+    if (fromSnap.cleaningDuties !== toSnap.cleaningDuties) setCleaningDuties(toSnap.cleaningDuties);
+    if (fromSnap.events !== toSnap.events) setEvents(toSnap.events);
+    if (fromSnap.extracurriculars !== toSnap.extracurriculars) setExtracurriculars(toSnap.extracurriculars);
+    if (fromSnap.projekKokurikulerList !== toSnap.projekKokurikulerList) setProjekKokurikulerList(toSnap.projekKokurikulerList);
+    if (fromSnap.dplAssessmentList !== toSnap.dplAssessmentList) setDplAssessmentList(toSnap.dplAssessmentList);
+    if (fromSnap.jurnalKokurikulerList !== toSnap.jurnalKokurikulerList) setJurnalKokurikulerList(toSnap.jurnalKokurikulerList);
+    if (fromSnap.artefakKokurikulerList !== toSnap.artefakKokurikulerList) setArtefakKokurikulerList(toSnap.artefakKokurikulerList);
+  }, []);
+
+  // Track every committed domain state change for Undo/Redo
+  useEffect(() => {
+    const currSnap = buildUndoableSnapshot();
+
+    // Handle authentication transitions without recording login metadata updates
+    if (!isAuthenticated) {
+      prevAuthRef.current = false;
+      activeSnapshotRef.current = currSnap;
+      return;
+    }
+
+    if (!prevAuthRef.current && isAuthenticated) {
+      prevAuthRef.current = true;
+      activeSnapshotRef.current = currSnap;
+      syncUndoMetaForYear(currSnap.academicYear);
+      return;
+    }
+
+    if (isApplyingUndoRedoRef.current) {
+      isApplyingUndoRedoRef.current = false;
+      activeSnapshotRef.current = currSnap;
+      return;
+    }
+
+    if (isSwitchingYearRef.current) {
+      isSwitchingYearRef.current = false;
+      activeSnapshotRef.current = currSnap;
+      lastMutationMetaRef.current = { timestamp: 0, keysSignature: '' };
+      syncUndoMetaForYear(currSnap.academicYear);
+      return;
+    }
+
+    if (isHydratingFromFirestoreRef.current) {
+      activeSnapshotRef.current = currSnap;
+      syncUndoMetaForYear(currSnap.academicYear);
+      return;
+    }
+
+    const prevSnap = activeSnapshotRef.current;
+    if (!prevSnap) {
+      activeSnapshotRef.current = currSnap;
+      syncUndoMetaForYear(currSnap.academicYear);
+      return;
+    }
+
+    const changedKeys: UndoableSliceKey[] = [];
+    for (const key of UNDOABLE_SLICE_KEYS) {
+      if (prevSnap[key] !== currSnap[key]) {
+        if (key === 'schoolInfo') {
+          try {
+            if (JSON.stringify(prevSnap.schoolInfo) === JSON.stringify(currSnap.schoolInfo)) {
+              continue;
+            }
+          } catch {}
+        }
+        changedKeys.push(key);
+      }
+    }
+
+    if (changedKeys.length === 0) {
+      return;
+    }
+
+    const now = Date.now();
+    const keysSig = changedKeys.join(',');
+    const stack = getYearHistoryStack(currSnap.academicYear);
+    const label = describeChangedSlices(changedKeys);
+
+    const canCoalesce =
+      prevSnap.academicYear === currSnap.academicYear &&
+      stack.past.length > 0 &&
+      now - lastMutationMetaRef.current.timestamp < COALESCE_WINDOW_MS &&
+      lastMutationMetaRef.current.keysSignature === keysSig;
+
+    if (!canCoalesce) {
+      stack.past.push({
+        snapshot: prevSnap,
+        label,
+        changedKeys,
+        timestamp: now
+      });
+      if (stack.past.length > MAX_HISTORY_STEPS) {
+        stack.past.shift();
+      }
+      stack.future = [];
+    }
+
+    activeSnapshotRef.current = currSnap;
+    lastMutationMetaRef.current = { timestamp: now, keysSignature: keysSig };
+    syncUndoMetaForYear(currSnap.academicYear);
+  }, [
+    isAuthenticated,
+    availableUsers,
+    rolePermissions,
+    schoolInfo,
+    students,
+    teachers,
+    subjects,
+    tujuanPembelajaranList,
+    grades,
+    studentReports,
+    attendanceRecords,
+    journals,
+    modulAjarList,
+    schedule,
+    transactions,
+    weeklyDues,
+    inventory,
+    counseling,
+    cleaningDuties,
+    events,
+    extracurriculars,
+    projekKokurikulerList,
+    dplAssessmentList,
+    jurnalKokurikulerList,
+    artefakKokurikulerList,
+    buildUndoableSnapshot,
+    describeChangedSlices,
+    getYearHistoryStack,
+    syncUndoMetaForYear
+  ]);
+
+  const undo = useCallback(() => {
+    const currentSnap = activeSnapshotRef.current || buildUndoableSnapshot();
+    const yr = currentSnap.academicYear;
+    const stack = getYearHistoryStack(yr);
+    if (stack.past.length === 0) return;
+
+    const targetEntry = stack.past.pop()!;
+    stack.future.push({
+      snapshot: currentSnap,
+      label: targetEntry.label,
+      changedKeys: targetEntry.changedKeys,
+      timestamp: Date.now()
+    });
+    if (stack.future.length > MAX_HISTORY_STEPS) {
+      stack.future.shift();
+    }
+
+    isApplyingUndoRedoRef.current = true;
+    activeSnapshotRef.current = targetEntry.snapshot;
+    lastMutationMetaRef.current = { timestamp: 0, keysSignature: '' };
+    applyUndoableSnapshotDiff(currentSnap, targetEntry.snapshot);
+    syncUndoMetaForYear(yr);
+    addToast('info', 'Undo Berhasil', `Mengembalikan perubahan pada ${targetEntry.label}.`);
+  }, [applyUndoableSnapshotDiff, buildUndoableSnapshot, getYearHistoryStack, syncUndoMetaForYear]);
+
+  const redo = useCallback(() => {
+    const currentSnap = activeSnapshotRef.current || buildUndoableSnapshot();
+    const yr = currentSnap.academicYear;
+    const stack = getYearHistoryStack(yr);
+    if (stack.future.length === 0) return;
+
+    const targetEntry = stack.future.pop()!;
+    stack.past.push({
+      snapshot: currentSnap,
+      label: targetEntry.label,
+      changedKeys: targetEntry.changedKeys,
+      timestamp: Date.now()
+    });
+    if (stack.past.length > MAX_HISTORY_STEPS) {
+      stack.past.shift();
+    }
+
+    isApplyingUndoRedoRef.current = true;
+    activeSnapshotRef.current = targetEntry.snapshot;
+    lastMutationMetaRef.current = { timestamp: 0, keysSignature: '' };
+    applyUndoableSnapshotDiff(currentSnap, targetEntry.snapshot);
+    syncUndoMetaForYear(yr);
+    addToast('info', 'Redo Berhasil', `Menerapkan ulang perubahan pada ${targetEntry.label}.`);
+  }, [applyUndoableSnapshotDiff, buildUndoableSnapshot, getYearHistoryStack, syncUndoMetaForYear]);
+
+  const clearUndoHistory = useCallback(() => {
+    const yr = latestDataRef.current.schoolInfo?.academicYear || INITIAL_SCHOOL_INFO.academicYear || '2025/2026';
+    yearHistoryRef.current.set(yr, { past: [], future: [] });
+    activeSnapshotRef.current = buildUndoableSnapshot();
+    lastMutationMetaRef.current = { timestamp: 0, keysSignature: '' };
+    syncUndoMetaForYear(yr);
+  }, [buildUndoableSnapshot, syncUndoMetaForYear]);
+
+  // Global keyboard shortcuts: Ctrl+Z / Cmd+Z (Undo) & Ctrl+Y / Cmd+Shift+Z (Redo)
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = activeEl?.tagName?.toUpperCase() || '';
+      const inputType = tag === 'INPUT' ? ((activeEl as HTMLInputElement).type || 'text').toLowerCase() : '';
+      const isTextEditable =
+        Boolean(activeEl?.isContentEditable) ||
+        tag === 'TEXTAREA' ||
+        (tag === 'INPUT' &&
+          !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'date', 'time'].includes(
+            inputType
+          ));
+
+      if (isTextEditable) {
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        undo();
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        redo();
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [isAuthenticated, undo, redo]);
 
   // Synchronous flush on tab close / window unload / page reload
   useEffect(() => {
@@ -2471,7 +2910,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     nextSchoolInfo.homeroomTeacherNip = syncedNip;
     nextSchoolInfo.teacherNip = syncedNip;
 
-    // 4. Update React states
+    // 4. Update React states (flag year switch so Undo/Redo switches stacks cleanly)
+    isSwitchingYearRef.current = true;
     setSchoolInfo(nextSchoolInfo);
     setStudents(nextStudents);
     setTujuanPembelajaranList(nextTujuanPembelajaran);
@@ -5122,7 +5562,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         getStudentCountForYear,
         getSchoolInfoForYear,
         selectedStudentForModal,
-        setSelectedStudentForModal
+        setSelectedStudentForModal,
+        undo,
+        redo,
+        canUndo: undoMeta.canUndo,
+        canRedo: undoMeta.canRedo,
+        undoCount: undoMeta.undoCount,
+        redoCount: undoMeta.redoCount,
+        undoLabel: undoMeta.undoLabel,
+        redoLabel: undoMeta.redoLabel,
+        clearUndoHistory
       }}
     >
       {children}

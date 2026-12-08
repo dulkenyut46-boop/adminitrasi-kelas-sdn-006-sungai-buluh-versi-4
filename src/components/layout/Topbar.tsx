@@ -13,7 +13,9 @@ import {
   Calendar,
   Cloud,
   CloudOff,
-  RefreshCw
+  RefreshCw,
+  Undo2,
+  Redo2
 } from 'lucide-react';
 
 interface TopbarProps {
@@ -41,7 +43,15 @@ export const Topbar: React.FC<TopbarProps> = ({
     lastCloudSyncAt,
     firebaseUser,
     openFirebaseAccountSettings,
-    setIsAcademicYearModalOpen
+    setIsAcademicYearModalOpen,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
+    undoCount,
+    redoCount,
+    undoLabel,
+    redoLabel
   } = useApp();
 
   const [isSaving, setIsSaving] = useState(false);
@@ -128,7 +138,68 @@ export const Topbar: React.FC<TopbarProps> = ({
       </div>
 
       {/* Right Action Controls */}
-      <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex items-center gap-1.5 sm:gap-2.5">
+        {/* Global Undo & Redo Controls */}
+        <div
+          className="flex items-center rounded-xl border border-slate-200 bg-slate-50/90 p-0.5 dark:border-slate-700/80 dark:bg-slate-800/80 shadow-2xs"
+          role="group"
+          aria-label="Kontrol Undo dan Redo"
+        >
+          <button
+            id="btn-topbar-undo"
+            type="button"
+            onClick={undo}
+            disabled={!canUndo}
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold transition-all ${
+              canUndo
+                ? 'text-slate-700 hover:bg-white hover:text-blue-600 hover:shadow-2xs active:scale-95 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-blue-400 cursor-pointer'
+                : 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
+            }`}
+            title={
+              canUndo
+                ? `Undo: ${undoLabel || 'Perubahan Terakhir'} (Ctrl+Z)`
+                : 'Tidak ada perubahan untuk dibatalkan (Ctrl+Z)'
+            }
+            aria-label={canUndo ? `Undo ${undoLabel || ''}` : 'Undo tidak tersedia'}
+          >
+            <Undo2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden xl:inline">Undo</span>
+            {undoCount > 0 && (
+              <span className="text-[10px] font-extrabold text-blue-600 dark:text-blue-400 tabular-nums">
+                {undoCount}
+              </span>
+            )}
+          </button>
+
+          <div className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" />
+
+          <button
+            id="btn-topbar-redo"
+            type="button"
+            onClick={redo}
+            disabled={!canRedo}
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold transition-all ${
+              canRedo
+                ? 'text-slate-700 hover:bg-white hover:text-blue-600 hover:shadow-2xs active:scale-95 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-blue-400 cursor-pointer'
+                : 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
+            }`}
+            title={
+              canRedo
+                ? `Redo: ${redoLabel || 'Perubahan'} (Ctrl+Y)`
+                : 'Tidak ada perubahan untuk diulangi (Ctrl+Y)'
+            }
+            aria-label={canRedo ? `Redo ${redoLabel || ''}` : 'Redo tidak tersedia'}
+          >
+            <Redo2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden xl:inline">Redo</span>
+            {redoCount > 0 && (
+              <span className="text-[10px] font-extrabold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                {redoCount}
+              </span>
+            )}
+          </button>
+        </div>
+
         {/* Firebase Sync Status & Account Settings Trigger */}
         <button
           type="button"
